@@ -110,6 +110,19 @@ describe('decisions shared between installations', () => {
     expect(await listDecisions(jira)).toEqual([]);
   });
 
+  it('trial hits recorded by the Jira check are visible to the Confluence macro', async () => {
+    const confluence = install();
+    const jira = install();
+    const d = await createDecision(confluence, { ...draft, trialDays: 7 }, OWNER);
+    const out = await runCheck(jira, action({}, { summary: 'Store card number in the orders table' }));
+    expect(out.result.verdict).toBe('allow');
+    const hits = await confluence.store.listConflicts({ status: 'shadow', ownerDecisionIds: [d.id], limit: 50 });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ decisionId: d.id, issueKey: 'PAY-42', status: 'shadow' });
+    // Jira sees its own copy once, not twice.
+    expect(await jira.store.listConflicts({ status: 'shadow', ownerDecisionIds: [d.id], limit: 50 })).toHaveLength(1);
+  });
+
   it('refuses a duplicate id and an oversized decision', async () => {
     const jira = install();
     await jira.store.insertDecision(decision({ id: 'dup' }));

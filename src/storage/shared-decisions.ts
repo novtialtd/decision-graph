@@ -1,6 +1,6 @@
 import { DomainError } from '../domain/lifecycle';
 import type { Decision } from '../domain/types';
-import type { Store } from './store';
+import type { Conflict, Store } from './store';
 
 /**
  * Key-value storage that every installation of the app on a site can reach.
@@ -28,6 +28,22 @@ export const UPLOADED_SETTING = 'shared_decisions_uploaded';
 const MAX_BYTES = 32_000;
 
 const keyFor = (id: string) => `${DECISION_PREFIX}${id}`;
+
+/** Trial-run hits per decision, so the Confluence macro can show what a trial would have flagged. */
+export const TRIAL_PREFIX = 'dg-trial-';
+const MAX_TRIAL_HITS = 40;
+const trialKey = (decisionId: string) => `${TRIAL_PREFIX}${decisionId}`;
+
+function trialSummary(c: Conflict): Conflict {
+  const { requestNote: _r, resolutionNote: _n, ...rest } = c;
+  return { ...rest, message: c.message.slice(0, 300), evidence: c.evidence.slice(0, 3).map((e) => e.slice(0, 200)), path: c.path?.slice(0, 4) };
+}
+
+function asConflicts(v: unknown): Conflict[] {
+  const o = typeof v === 'string' ? safeParse(v) : v;
+  const hits = o && typeof o === 'object' ? (o as { hits?: unknown }).hits : undefined;
+  return Array.isArray(hits) ? (hits as Conflict[]).filter((c) => c && typeof c.id === 'string') : [];
+}
 
 function safeParse(s: string): unknown {
   try {
@@ -64,6 +80,9 @@ async function mapLimit<T, R>(items: T[], limit: number, f: (t: T) => Promise<R>
  * Every write stores the decision and then a new revision token. Reads fetch the token first and
  * reload the cache when it differs, so a cache is never silently stale: a change that lands after
  * the token was read also writes a newer token, which the next read sees.
+ *
+ * Trial-run conflicts are recorded where checks run (Jira) and also published per decision, so the
+ * Confluence macro can show what a trial would have flagged.
  *
  * Single-decision reads and version checks go to the shared copy directly. The version check and
  * the write are two calls, so two owners changing the same decision at the same instant could both
@@ -106,6 +125,17 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
     await local.setSetting(LOCAL_REV_SETTING, rev);
   };
 
+  /** Best effort: a failed publish must never fail the check that recorded the hit. */
+  const publishTrialHit = async (c: Conflict) => {
+    try {
+      const cur = asConflicts(await shared.get(trialKey(c.decisionId)));
+      const hits = [trialSummary(c), ...cur.filter((x) => x.id !== c.id)].slice(0, MAX_TRIAL_HITS);
+      await shared.put(trialKey(c.decisionId), { hits });
+    } catch (e) {
+      console.warn(`Could not publish trial hit for ${c.decisionId}: ${(e as Error).message}`);
+    }
+  };
+
   const overrides: Partial<Store> = {
     async listDecisions(filter) {
       await refresh();
@@ -117,6 +147,20 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
     async insertDecision(d) {
       if (asDecision(await shared.get(keyFor(d.id)))) throw new DomainError('Decision already exists.', 'CONFLICT');
       await write(d);
+    },
+    async insertConflict(c) {
+      await local.insertConflict(c);
+      if (c.status === 'shadow') await publishTrialHit(c);
+    },
+    async listConflicts(f) {
+      const localHits = await local.listConflicts(f);
+      // Trial hits are recorded by the Jira installation; other installations read the shared copy.
+      if (f.status !== 'shadow' || f.ownerDecisionIds?.length !== 1) return localHits;
+      const sharedHits = asConflicts(await shared.get(trialKey(f.ownerDecisionIds[0])));
+      const seen = new Set(localHits.map((c) => c.id));
+      return [...localHits, ...sharedHits.filter((c) => !seen.has(c.id))]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, f.limit);
     },
     async updateDecision(d, expectedVersion) {
       const cur = asDecision(await shared.get(keyFor(d.id)));
