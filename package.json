@@ -4,8 +4,8 @@
   "description": "Enforceable team decisions for Jira, Confluence and AI agents (Atlassian Forge).",
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc -p .",
-    "check": "tsc -p . && vitest run",
+    "typecheck": "tsc -p . --noEmit",
+    "check": "tsc -p . --noEmit && vitest run",
     "lint:manifest": "node scripts/validate-manifest.mjs"
   },
   "author": "NOVTIA Ltd",
@@ -19,6 +19,7 @@
   "dependencies": {
     "@forge/api": "^8.5.0",
     "@forge/bridge": "^7.3.0",
+    "@forge/events": "^3.0.11",
     "@forge/react": "^12.5.0",
     "@forge/resolver": "^2.0.2",
     "@forge/sql": "^4.0.10",

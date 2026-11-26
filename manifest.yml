@@ -21,7 +21,8 @@ modules:
   jira:workflowValidator:
     - key: decisiongraph-validator
       name: DecisionGraph decision check
-      description: Blocks a transition that breaks an accepted team decision and tells the person why.
+      description: Blocks a transition that breaks an accepted team decision and tells
+        the person why.
       function: validate-transition
 
   # ---------- Confluence ----------
@@ -32,7 +33,8 @@ modules:
         function: resolver
       render: native
       title: Decision record
-      description: Record an enforceable decision on this page. Jira work and agents are checked against it.
+      description: Record an enforceable decision on this page. Jira work and agents
+        are checked against it.
       icon: resource:assets;icon.svg
 
   # ---------- Events and housekeeping ----------
@@ -65,6 +67,11 @@ modules:
       function: graph-sweep
       interval: day
 
+  consumer:
+    - key: decisiongraph-graph-sweep
+      queue: graph-sweep-queue
+      function: graph-sweep-worker
+
   sql:
     - key: main
       engine: mysql
@@ -73,7 +80,8 @@ modules:
   rovo:agent:
     - key: decisiongraph-agent
       name: Decision Keeper
-      description: Checks plans against your team's recorded decisions before work starts, and helps record new decisions.
+      description: Checks plans against your team's recorded decisions before work
+        starts, and helps record new decisions.
       icon: resource:assets;icon.svg
       prompt: resource:agent;prompt.txt
       conversationStarters:
@@ -100,7 +108,8 @@ modules:
           title: Plan
           type: string
           required: true
-          description: What you intend to do, in plain words, including any technical approach.
+          description: What you intend to do, in plain words, including any technical
+            approach.
         issueKey:
           title: Issue key
           type: string
@@ -115,7 +124,8 @@ modules:
           title: Target status
           type: string
           required: false
-          description: The status you intend to move the work to, if the plan includes a transition.
+          description: The status you intend to move the work to, if the plan includes a
+            transition.
         labels:
           title: Labels
           type: string
@@ -170,7 +180,8 @@ modules:
       name: List decisions that apply
       function: list-decisions-fn
       actionVerb: GET
-      description: List accepted decisions that apply to a Jira project (and optionally labels or components).
+      description: List accepted decisions that apply to a Jira project (and
+        optionally labels or components).
       inputs:
         projectKey:
           title: Project key
@@ -204,7 +215,8 @@ modules:
       name: Ask the decision owner for an exception
       function: request-exception-fn
       actionVerb: UPDATE
-      description: Ask the owner of a decision to allow an exception for a conflict. The work stays blocked until they decide.
+      description: Ask the owner of a decision to allow an exception for a conflict.
+        The work stays blocked until they decide.
       inputs:
         conflictId:
           title: Conflict id
@@ -249,7 +261,8 @@ modules:
           title: Project keys
           type: string
           required: false
-          description: Comma-separated Jira project keys the decision covers. Empty means all.
+          description: Comma-separated Jira project keys the decision covers. Empty means
+            all.
         constraintsJson:
           title: Constraints (JSON)
           type: string
@@ -283,11 +296,12 @@ modules:
       handler: index.onIssueEvent
     - key: migrate
       handler: index.migrate
-      timeoutSeconds: 900
     - key: on-issue-link-event
       handler: index.onIssueLinkEvent
     - key: graph-sweep
       handler: index.graphSweep
+    - key: graph-sweep-worker
+      handler: index.graphSweepWorker
       timeoutSeconds: 900
     - key: check-plan-rovo-fn
       handler: index.checkPlanRovo
@@ -326,7 +340,7 @@ permissions:
     - read:graph:page:confluence
 
 app:
-  id: ari:cloud:ecosystem::app/REPLACE-WITH-YOUR-APP-ID
+  id: ari:cloud:ecosystem::app/03cb301f-8c97-48ca-a2ec-8201bddee0e6
   runtime:
     name: nodejs22.x
   licensing:

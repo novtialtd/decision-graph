@@ -1,3 +1,4 @@
+import { Queue } from '@forge/events';
 import { summarise } from '../domain/engine';
 import type { ProposedAction } from '../domain/types';
 import { fetchWorkItem, normaliseModifiedFields, notifyOwnerOnIssue, requiredFieldIds, statusName, forgeGraphSource, accountInfo, classifyActor } from '../adapters/jira';
@@ -102,12 +103,24 @@ export async function onIssueLinkEvent(event: IssueLinkEvent): Promise<void> {
   }
 }
 
+const SWEEP_QUEUE = 'graph-sweep-queue';
+
 /**
- * Daily (and on install) refresh of recently changed work. On install it looks back 30 days so the
- * graph is useful at once; daily runs look back 2 days. Marks the graph fresh only on full success.
+ * Install trigger and daily schedule. Triggers are limited to 25 seconds, so this only queues
+ * the sweep; graphSweepWorker (a queue consumer, up to 900 seconds) does the work.
  */
 export async function graphSweep(event?: { eventType?: string }): Promise<void> {
   const installing = event?.eventType === 'avi:forge:installed:app';
+  await new Queue({ key: SWEEP_QUEUE }).push({ body: { installing } });
+}
+
+/**
+ * Queue consumer for graph-sweep-queue: refresh of recently changed work. On install it looks back
+ * 30 days so the graph is useful at once; daily runs look back 2 days. Marks the graph fresh only
+ * on full success.
+ */
+export async function graphSweepWorker(event?: { body?: { installing?: unknown } }): Promise<void> {
+  const installing = event?.body?.installing === true;
   const r = await sweep(deps(), forgeGraphSource, { days: installing ? 30 : 2, cap: installing ? 1000 : 500 });
   console.log(`graph sweep: ${r.refreshed} refreshed, ${r.failed} failed`);
 }
