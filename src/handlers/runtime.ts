@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { DomainError } from '../domain/lifecycle';
 import { SqlStore, runMigrations } from '../storage/sql';
 import { JiraError } from '../adapters/jira';
+import { jiraAppProperties } from '../adapters/app-properties';
+import { withSharedDecisions } from '../storage/shared-decisions';
 import type { Deps } from '../services/context';
 
 let cached: Deps | null = null;
@@ -34,7 +36,9 @@ export function selfHealing<T extends object>(store: T, migrate: () => Promise<u
 
 export function deps(): Deps {
   if (!cached) {
-    cached = { store: selfHealing(new SqlStore(), runMigrations), now: () => new Date(), newId: () => randomUUID() };
+    // Decisions are shared across the Jira and Confluence installations; everything else is local SQL.
+    const store = withSharedDecisions(selfHealing(new SqlStore(), runMigrations), jiraAppProperties, () => randomUUID());
+    cached = { store, now: () => new Date(), newId: () => randomUUID() };
   }
   return cached;
 }

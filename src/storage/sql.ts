@@ -170,6 +170,25 @@ export class SqlStore implements Store {
     }
   }
 
+  /** Refill the local cache from the shared copy (storage/shared-decisions.ts). */
+  async replaceAllDecisions(ds: Decision[]): Promise<void> {
+    for (const d of ds) {
+      await sql
+        .prepare(
+          'INSERT INTO decisions (id, status, owner_account_id, source_page_id, version, updated_at, body) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+            'ON DUPLICATE KEY UPDATE status = VALUES(status), owner_account_id = VALUES(owner_account_id), source_page_id = VALUES(source_page_id), ' +
+            'version = VALUES(version), updated_at = VALUES(updated_at), body = VALUES(body)',
+        )
+        .bindParams(d.id, d.status, d.ownerAccountId, d.sourcePageId ?? null, d.version, d.updatedAt, JSON.stringify(d))
+        .execute();
+    }
+    if (ds.length) {
+      await sql.prepare(`DELETE FROM decisions WHERE id NOT IN (${placeholders(ds.length)})`).bindParams(...ds.map((d) => d.id)).execute();
+    } else {
+      await sql.prepare('DELETE FROM decisions').execute();
+    }
+  }
+
   async listExceptions(f: { issueKey?: string; decisionId?: string }): Promise<DecisionException[]> {
     const where: string[] = [];
     const params: string[] = [];

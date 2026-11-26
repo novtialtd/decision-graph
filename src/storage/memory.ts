@@ -49,6 +49,9 @@ export class MemoryStore implements Store {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map(clone);
   }
+  async replaceAllDecisions(ds: Decision[]) {
+    this.decisions = new Map(ds.map((d) => [d.id, clone(d)]));
+  }
   async getDecision(id: string) {
     const d = this.decisions.get(id);
     return d ? clone(d) : null;

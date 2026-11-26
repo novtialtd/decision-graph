@@ -233,7 +233,7 @@ export function DecisionForm(props: DecisionFormProps) {
       <Inline space="space.200" shouldWrap>
         <Stack space="space.050">
           <Label labelFor="dg-review">Review by</Label>
-          <DatePicker id="dg-review" value={reviewBy} onChange={(v: string) => setReviewBy(v)} />
+          <DatePicker id="dg-review" value={reviewBy} placeholder="No review date" onChange={(v: string) => setReviewBy(v)} />
         </Stack>
         <Stack space="space.050">
           <Label labelFor="dg-revisit">Revisit if</Label>

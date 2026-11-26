@@ -486,7 +486,6 @@ function App() {
   const me = who.data.accountId;
   return (
     <Stack space="space.200">
-      <Heading size="large">DecisionGraph</Heading>
       <Text>Your team's decisions, enforced: no person or agent quietly contradicts what's already been decided.</Text>
       <Tabs id="dg-tabs">
         <TabList>
