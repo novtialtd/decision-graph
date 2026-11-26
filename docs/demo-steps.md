@@ -16,6 +16,21 @@ Site: `othnielobasi.atlassian.net` (Jira, Confluence, Rovo; Standard). App: Deci
 | 8 | Try to start PAY-4 | REST: transition PAY-4 → In Progress | **HTTP 400**: "Blocked by team decisions: No plaintext passwords: Mentions something this decision rules out: "password" in summary. Ask the decision owner for an exception, or change the plan." PAY-4 stays in Backlog |
 | 9 | Control: clean work moves | REST: PAY-2 "Add Apple Pay button to checkout" → In Progress, then back to Backlog | HTTP 204 both ways |
 
+## Demo site test log, 26 Nov 2026
+
+Site: `one-atlas-ormi.atlassian.net` (Codegeist `forge site provision`, Rovo Enterprise, seeded data). Installed in Jira and Confluence. Rovo lists two agents, "Decision Keeper (Jira)" and "Decision Keeper (Confluence)", one per installation; use the Jira one.
+
+| # | Step | How | Result |
+|---|---|---|---|
+| 1 | Rovo agent runs | Rovo → Decision Keeper → "Plan for MOBL: connect the mobile app directly to the orders database…" (no decisions yet) | ALLOWED, no conflicts |
+| 2 | Record the decision | Seeded page "mobile-api-gateway: Architecture overview" is owner-restricted, so: Make a copy → rename "mobile-api-gateway: Architecture decisions" (titles must be unique per space) → `/Decision record`: "All mobile API traffic goes through the API gateway", MOBL, Block, Work must not mention… "direct database, directly to the database, bypass gateway", no trial | accepted, block; plain-English rule shown in the macro |
+| 3 | Rovo agent catches it | New chat, same plan with "directly to the database" | BLOCKED, names the decision, owner and page; offers a compliant plan or an exception (conflict ID) |
+| 4 | Validator | `python -I scripts/add-validator.py one-atlas-ormi.atlassian.net MOBL "In Progress"` | Already attached |
+| 5 | Conflicting work | REST: MOBL-58 "Connect the mobile app directly to the database to speed up checkout" → In Progress | **HTTP 400** "Blocked by team decisions: All mobile API traffic goes through the API gateway…"; stays To Do; DecisionGraph comment @mentions the owner |
+| 6 | Control | REST: MOBL-59 "Add order status polling through the API gateway" → In Progress | HTTP 204 |
+
+Note: matching is by the exact terms. "directly to the orders database" does not match "directly to the database".
+
 ## Demo video shot list (draft, under 5 minutes)
 
 Record in the browser with Xbox Game Bar (Win+Alt+R) or Snipping Tool → Record. Use a clean site state (see "Reset" below).
