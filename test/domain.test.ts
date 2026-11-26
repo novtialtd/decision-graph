@@ -22,6 +22,14 @@ describe('containsTerm', () => {
     expect(containsTerm('use a.b now', 'a.b')).toBe(true);
     expect(containsTerm('use axb now', 'a.b')).toBe(false);
   });
+  it('tolerates one extra word inside a term and a plural ending', () => {
+    expect(containsTerm('connect the app directly to the orders database', 'directly to the database')).toBe(true);
+    expect(containsTerm('read from direct-replica databases', 'direct database')).toBe(true);
+    expect(containsTerm('store all the card numbers', 'card number')).toBe(true);
+    // Two extra words is too far apart to count as the same idea.
+    expect(containsTerm('direct traffic to the new database', 'direct database')).toBe(false);
+    expect(containsTerm('the card numbering scheme', 'card number')).toBe(false);
+  });
 });
 
 describe('scopeMatches', () => {

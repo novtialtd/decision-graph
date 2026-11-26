@@ -13,14 +13,22 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const SEP = '[\\s\\-_]+';
+/** Between the words of a multi-word term, allow one extra word: "directly to the orders database". */
+const GAP = `${SEP}(?:[\\p{L}\\p{N}']+${SEP})?`;
+
 function termRegex(term: string, flags: string): RegExp | null {
   const t = term.trim();
   if (!t) return null;
-  const body = t.split(/\s+/).map(escapeRegex).join('[\\s\\-_]+');
+  // The last word may take a plural ending: "card number" also matches "card numbers".
+  const body = t.split(/\s+/).map(escapeRegex).join(GAP) + '(?:e?s)?';
   return new RegExp(`(^|[^\\p{L}\\p{N}])(${body})(?=$|[^\\p{L}\\p{N}])`, flags);
 }
 
-/** Case-insensitive whole-term match that treats any run of whitespace in the term as flexible. */
+/**
+ * Case-insensitive whole-term match. Whitespace, hyphens and underscores between words are
+ * flexible, one extra word may sit between the words of a term, and the last word may be plural.
+ */
 export function containsTerm(text: string, term: string): boolean {
   return termRegex(term, 'iu')?.test(text) ?? false;
 }

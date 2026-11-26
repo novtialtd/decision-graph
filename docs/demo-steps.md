@@ -29,7 +29,7 @@ Site: `one-atlas-ormi.atlassian.net` (Codegeist `forge site provision`, Rovo Ent
 | 5 | Conflicting work | REST: MOBL-58 "Connect the mobile app directly to the database to speed up checkout" → In Progress | **HTTP 400** "Blocked by team decisions: All mobile API traffic goes through the API gateway…"; stays To Do; DecisionGraph comment @mentions the owner |
 | 6 | Control | REST: MOBL-59 "Add order status polling through the API gateway" → In Progress | HTTP 204 |
 
-Note: matching is by the exact terms. "directly to the orders database" does not match "directly to the database".
+| 7 | Looser matching (3.7.0) | REST: MOBL-60 "Connect the mobile app directly to the orders database for faster checkout" → In Progress | **HTTP 400**, matched "directly to the database" (one extra word allowed between words of a term; plural endings match) |
 
 ## Demo video shot list (draft, under 5 minutes)
 
