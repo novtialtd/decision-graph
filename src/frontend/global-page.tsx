@@ -49,6 +49,9 @@ function Stat({ label, value }: { label: string; value: number | string }) {
 function ReviewQueue({ me }: { me: string }) {
   const { loading, data: queue, error, reload } = useResolver<{ conflicts: Conflict[]; reports: PathOverride[]; due: Decision[] }>('reviewQueue');
   const [msg, setMsg] = useState<string>();
+  /** Outcome of the last button pressed on a conflict card, shown inside that card. */
+  const [cardMsg, setCardMsg] = useState<{ id: string; ok: boolean; text: string }>();
+  const [notice, setNotice] = useState<string>();
   const [superseding, setSuperseding] = useState<Decision>();
   if (superseding) {
     return (
@@ -80,7 +83,14 @@ function ReviewQueue({ me }: { me: string }) {
     setMsg(r.ok ? undefined : r.error);
     void reload();
   };
-  if (!data.length && !reports.length && !due.length) return <Text>Nothing waiting on you. Conflicts with decisions you own will appear here.</Text>;
+  if (!data.length && !reports.length && !due.length) {
+    return (
+      <Stack space="space.100">
+        {notice ? <Text color="color.text.success">{notice}</Text> : null}
+        <Text>Nothing waiting on you. Conflicts with decisions you own will appear here.</Text>
+      </Stack>
+    );
+  }
   const decide = async (o: PathOverride, state: 'confirmed' | 'excluded') => {
     const r = await call('setPathOverride', { decisionId: o.decisionId, issueKey: o.issueKey, state });
     setMsg(r.ok ? undefined : r.error);
@@ -88,12 +98,19 @@ function ReviewQueue({ me }: { me: string }) {
   };
   const resolve = async (c: Conflict, resolution: string) => {
     const r = await call('resolveConflict', { conflictId: c.id, resolution, note: resolution === 'grant_exception' ? `Granted from review queue by ${me}` : undefined });
-    setMsg(r.ok ? undefined : r.error);
-    void reload();
+    if (r.ok) {
+      setCardMsg(undefined);
+      setMsg(undefined);
+      setNotice(resolution === 'grant_exception' ? `Exception granted for ${c.issueKey}. It can move on now.` : `${c.issueKey ?? 'Proposal'}: decision upheld.`);
+      void reload();
+    } else {
+      setCardMsg({ id: c.id, ok: false, text: r.error });
+    }
   };
   return (
     <Stack space="space.150">
       {msg ? <Text color="color.text.danger">{msg}</Text> : null}
+      {notice ? <Text color="color.text.success">{notice}</Text> : null}
       {due.map((d) => (
         <SectionMessage key={`due-${d.id}`} appearance="information" title={`Is "${d.title}" still right?`}>
           <Stack space="space.075">
@@ -139,6 +156,7 @@ function ReviewQueue({ me }: { me: string }) {
                 Supersede decision…
               </Button>
             </Inline>
+            {cardMsg?.id === c.id ? <Text color={cardMsg.ok ? 'color.text.success' : 'color.text.danger'}>{cardMsg.text}</Text> : null}
           </Stack>
         </SectionMessage>
       ))}
