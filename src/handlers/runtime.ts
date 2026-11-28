@@ -76,7 +76,7 @@ export async function syncAgentChecks(context?: { installContext?: string }): Pr
   if (context?.installContext && !context.installContext.startsWith('ari:cloud:jira')) return;
   try {
     const n = await importOutbox(deps(), jiraAppProperties);
-    if (n) console.log(`Imported ${n} agent check(s) into the audit trail`);
+    if (n) console.log(`Imported ${n} agent outbox entr${n === 1 ? 'y' : 'ies'} (install ${context?.installContext ?? 'unknown'})`);
   } catch (e) {
     console.error('Importing agent checks failed; will retry on the next read', e);
   }

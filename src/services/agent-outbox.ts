@@ -58,14 +58,18 @@ export async function checkForAgent(deps: Deps, shared: SharedProperties, action
   const conflictIds: Record<string, string> = {};
   for (const v of result.violations) conflictIds[v.decisionId] ??= deps.newId();
   const entry: CheckEntry = { kind: 'check', action, result, graphAt, receiptId, conflictIds };
-  await shared.put(outboxKey(deps), entry);
+  const key = outboxKey(deps);
+  await shared.put(key, entry);
+  console.log(`Agent check queued ${key}: ${result.verdict}, conflicts ${Object.values(conflictIds).join(', ') || 'none'}`);
   return { result, receiptId, conflicts: Object.entries(conflictIds).map(([decisionId, id]) => ({ decisionId, id })) };
 }
 
 export async function requestExceptionForAgent(deps: Deps, shared: SharedProperties, conflictId: string, noteRaw: unknown, actorAccountId: string): Promise<void> {
   const note = str(noteRaw, 'note', { max: 2000 });
   const entry: RequestEntry = { kind: 'request', conflictId, note, actorAccountId };
-  await shared.put(outboxKey(deps), entry);
+  const key = outboxKey(deps);
+  await shared.put(key, entry);
+  console.log(`Agent exception request queued ${key} for conflict ${conflictId}`);
 }
 
 /**
@@ -78,16 +82,20 @@ export async function importOutbox(deps: Deps, shared: SharedProperties): Promis
   for (const key of keys) {
     const entry = (await shared.get(key)) as Entry | null;
     if (entry?.kind === 'check') {
-      await recordCheck(deps, entry.action, entry.result, entry.graphAt, { fixed: { receiptId: entry.receiptId, conflictIds: entry.conflictIds } });
+      const r = await recordCheck(deps, entry.action, entry.result, entry.graphAt, { fixed: { receiptId: entry.receiptId, conflictIds: entry.conflictIds } });
+      console.log(`Imported ${key}: receipt #${r.receipt.sequence}${r.existed ? ' (already there)' : ''}, conflicts ${r.conflicts.map((c) => c.id).join(', ') || 'none'}`);
     } else if (entry?.kind === 'request') {
       const id = (await deps.store.getSetting(conflictAliasKey(entry.conflictId))) ?? entry.conflictId;
       try {
         await requestException(deps, id, entry.note, entry.actorAccountId);
+        console.log(`Imported ${key}: exception request on conflict ${id}`);
       } catch (e) {
         // Already resolved, or not a real conflict id: nothing for the owner to do.
         if (!(e instanceof DomainError)) throw e;
         console.warn(`Agent exception request for ${entry.conflictId} dropped: ${e.message}`);
       }
+    } else {
+      console.warn(`Outbox entry ${key} was empty or unreadable; removing it`);
     }
     await shared.remove(key);
     imported++;
