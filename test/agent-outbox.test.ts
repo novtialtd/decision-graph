@@ -94,6 +94,20 @@ describe('agent checks reach the Jira installation', () => {
     expect(await myReviewQueue(jira, OWNER)).toHaveLength(1);
   });
 
+  it('a reader that finds the receipt already imported still creates conflicts the first reader did not get to', async () => {
+    const jira = install();
+    const confluence = install();
+    await createDecision(jira, { title: 'No card storage', statement: 'x', ownerAccountId: OWNER, scope: { projectKeys: ['PAY'] }, constraints: [{ kind: 'forbid_terms', terms: ['card number'] }] }, OWNER);
+    const out = await checkForAgent(confluence, shared, agentPlan());
+    const snapshot = new Map(shared.data);
+    await importOutbox(jira, shared);
+    jira.local.conflicts.clear(); // the first reader stopped after writing the receipt
+    shared.data = snapshot;
+    await importOutbox(jira, shared);
+    expect(jira.local.receipts).toHaveLength(1);
+    expect((await myReviewQueue(jira, OWNER)).map((c) => c.id)).toEqual([out.conflicts[0].id]);
+  });
+
   it('when the work already has an open conflict, the id the agent gave out still finds it', async () => {
     const jira = install();
     const confluence = install();

@@ -68,10 +68,16 @@ async function openConflicts(
 
   const out: Conflict[] = [];
   for (const [decisionId, vs] of byDecision) {
+    // An imported agent check may already have been recorded by another reader.
+    const told = fixedIds[decisionId];
+    const already = told ? await deps.store.getConflict(told) : null;
+    if (already) {
+      out.push(already);
+      continue;
+    }
     const open = existing.find((c) => c.decisionId === decisionId);
     if (open) {
       // An agent was already told the id it chose; point that id at the conflict being reused.
-      const told = fixedIds[decisionId];
       if (told && told !== open.id) await deps.store.setSetting(conflictAliasKey(told), open.id);
       out.push(open);
       continue;
@@ -91,7 +97,15 @@ async function openConflicts(
       receiptId,
       createdAt: deps.now().toISOString(),
     };
-    await deps.store.insertConflict(c);
+    try {
+      await deps.store.insertConflict(c);
+    } catch (e) {
+      // Two readers importing the same agent check: the other one inserted it first.
+      const won = told ? await deps.store.getConflict(told) : null;
+      if (!won) throw e;
+      out.push(won);
+      continue;
+    }
     out.push(c);
   }
   return out;
@@ -134,11 +148,13 @@ export async function recordCheck(
   opts: { openConflicts?: boolean; fixed?: { receiptId: string; conflictIds: Record<string, string> } } = {},
 ): Promise<CheckOutcome & { existed: boolean }> {
   const { receipt, existed } = await appendReceipt(deps, action, result, graphAt, opts.fixed?.receiptId);
-  if (existed) return { result, receipt, conflicts: [], existed };
+  // Even when the receipt was already imported, make sure its conflicts exist: the reader that
+  // imported it may still be writing them, or may have failed in between.
   const wantConflicts = opts.openConflicts ?? true;
   const conflicts =
     wantConflicts && result.violations.length ? await openConflicts(deps, action, result.violations, receipt.id, 'open', opts.fixed?.conflictIds) : [];
-  if (wantConflicts && result.shadow.length) await openConflicts(deps, action, result.shadow, receipt.id, 'shadow');
+  // Trial-run hits have no fixed ids, so only the reader that wrote the receipt records them.
+  if (wantConflicts && result.shadow.length && !existed) await openConflicts(deps, action, result.shadow, receipt.id, 'shadow');
   return { result, receipt, conflicts, existed };
 }
 
