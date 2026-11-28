@@ -30,6 +30,11 @@ Site: `one-atlas-ormi.atlassian.net` (Codegeist `forge site provision`, Rovo Ent
 | 6 | Control | REST: MOBL-59 "Add order status polling through the API gateway" → In Progress | HTTP 204 |
 
 | 7 | Looser matching (3.7.0) | REST: MOBL-60 "Connect the mobile app directly to the orders database for faster checkout" → In Progress | **HTTP 400**, matched "directly to the database" (one extra word allowed between words of a term; plural endings match) |
+| 8 | Grant exception, owner raised it | Jira → Apps → DecisionGraph → My review queue → Grant exception on MOBL-58 (issue was created with the owner's own login) | Refused in the card: "You raised this conflict, so someone else must approve the exception…" (Independent approval, on by default) |
+| 9 | Grant exception | Setup → Independent approval Off → My review queue → Grant exception on MOBL-58 | Green "Exception granted for MOBL-58" |
+| 10 | Exception is per issue | REST: MOBL-58 → In Progress; MOBL-60 → In Progress | MOBL-58 **HTTP 204**; MOBL-60 still **HTTP 400** |
+
+For the video: keep Independent approval On and raise the conflicting issue from a second account, so the owner can grant it.
 
 ## Demo video shot list (draft, under 5 minutes)
 
