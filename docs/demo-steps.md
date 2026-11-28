@@ -33,6 +33,9 @@ Site: `one-atlas-ormi.atlassian.net` (Codegeist `forge site provision`, Rovo Ent
 | 8 | Grant exception, owner raised it | Jira → Apps → DecisionGraph → My review queue → Grant exception on MOBL-58 (issue was created with the owner's own login) | Refused in the card: "You raised this conflict, so someone else must approve the exception…" (Independent approval, on by default) |
 | 9 | Grant exception | Setup → Independent approval Off → My review queue → Grant exception on MOBL-58 | Green "Exception granted for MOBL-58" |
 | 10 | Exception is per issue | REST: MOBL-58 → In Progress; MOBL-60 → In Progress | MOBL-58 **HTTP 204**; MOBL-60 still **HTTP 400** |
+| 11 | Audit trail | Jira → DecisionGraph → Activity → Verify audit trail | "Audit trail intact: 10 receipts verified"; #9 MOBL-58 Clear (exception), #10 MOBL-60 Blocked |
+
+Known gap: "Agent checks (recent)" is 0 in Jira. The Rovo check ran in the Confluence installation ("Decision Keeper (Confluence)"), whose receipts and conflicts live in that installation's own SQL.
 
 For the video: keep Independent approval On and raise the conflicting issue from a second account, so the owner can grant it.
 
