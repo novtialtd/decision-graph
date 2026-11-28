@@ -81,7 +81,7 @@ export class MemoryStore implements Store {
     return r ? clone(r) : null;
   }
   async insertReceipt(r: Receipt) {
-    if (this.receipts.some((x) => x.sequence === r.sequence)) throw new DomainError('Receipt sequence taken.', 'CONFLICT');
+    if (this.receipts.some((x) => x.sequence === r.sequence || x.id === r.id)) throw new DomainError('Receipt sequence taken.', 'CONFLICT');
     this.receipts.push(clone(r));
     this.receipts.sort((a, b) => a.sequence - b.sequence);
   }

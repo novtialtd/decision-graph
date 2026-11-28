@@ -23,6 +23,10 @@ class FakeProperties implements SharedProperties {
     this.calls++;
     this.data.set(key, JSON.stringify(value));
   }
+  async remove(key: string) {
+    this.calls++;
+    this.data.delete(key);
+  }
 }
 
 const draft = {

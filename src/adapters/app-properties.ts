@@ -54,4 +54,9 @@ export const jiraAppProperties: SharedProperties = {
     }
     if (!res.ok) return fail(res, 'put');
   },
+  async remove(key) {
+    const res = await api.asApp().requestJira(route`/rest/forge/1/app/properties/${key}`, { method: 'DELETE' });
+    if (res.status === 404) return;
+    if (!res.ok) return fail(res, 'delete');
+  },
 };

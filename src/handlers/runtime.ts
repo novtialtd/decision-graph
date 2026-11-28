@@ -5,6 +5,7 @@ import { JiraError } from '../adapters/jira';
 import { jiraAppProperties } from '../adapters/app-properties';
 import { withSharedDecisions } from '../storage/shared-decisions';
 import type { Deps } from '../services/context';
+import { importOutbox } from '../services/agent-outbox';
 
 let cached: Deps | null = null;
 
@@ -65,4 +66,18 @@ export async function safely<T>(fn: () => Promise<T>): Promise<Ok<T> | Err> {
  */
 export function failClosed(): boolean {
   return (process.env.FAIL_MODE ?? 'open').toLowerCase() === 'closed';
+}
+
+/**
+ * Bring agent checks made in either installation into this one (see services/agent-outbox.ts).
+ * Only the Jira installation imports; a failure is logged and never breaks the page.
+ */
+export async function syncAgentChecks(context?: { installContext?: string }): Promise<void> {
+  if (context?.installContext && !context.installContext.startsWith('ari:cloud:jira')) return;
+  try {
+    const n = await importOutbox(deps(), jiraAppProperties);
+    if (n) console.log(`Imported ${n} agent check(s) into the audit trail`);
+  } catch (e) {
+    console.error('Importing agent checks failed; will retry on the next read', e);
+  }
 }

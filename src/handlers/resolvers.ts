@@ -14,7 +14,7 @@ import { health, verifyAuditTrail } from '../services/audit';
 import { evidenceReport } from '../services/evidence';
 import { getSettings, updateSettings } from '../services/settings';
 import { demoLoaded, seedDemo } from '../services/demo';
-import { deps, safely } from './runtime';
+import { deps, safely, syncAgentChecks } from './runtime';
 
 /**
  * Backend for the UI Kit surfaces. The caller's identity always comes from the Forge
@@ -25,6 +25,8 @@ interface Ctx {
   accountId?: string;
   extension?: { issue?: { key?: string }; content?: { id?: string }; space?: { key?: string } };
   cloudId?: string;
+  /** e.g. ari:cloud:jira::site/<cloudId> */
+  installContext?: string;
 }
 type Req = { payload: Record<string, unknown>; context: Ctx };
 
@@ -123,6 +125,7 @@ resolver.define('resolveConflict', async ({ payload, context }: Req) =>
 resolver.define('reviewQueue', async ({ context }: Req) =>
   safely(async () => {
     const me = actor(context);
+    await syncAgentChecks(context);
     const d = deps();
     const [conflicts, reports, due] = await Promise.all([myReviewQueue(d, me), reportsForOwner(d, me), decisionsDueForReview(d)]);
     return { conflicts, reports, due: due.filter((x) => x.ownerAccountId === me) };
@@ -145,8 +148,9 @@ resolver.define('trialHits', async ({ payload, context }: Req) =>
   }),
 );
 
-resolver.define('health', async () =>
+resolver.define('health', async ({ context }: Req) =>
   safely(async () => {
+    await syncAgentChecks(context);
     const d = deps();
     const [summary, due, accepted] = await Promise.all([health(d), decisionsDueForReview(d), d.store.listDecisions({ statuses: ['accepted', 'proposed'] })]);
     // Decisions whose owner has left: nobody can approve exceptions or review them.
@@ -168,17 +172,24 @@ resolver.define('reassignOwner', async ({ payload, context }: Req) =>
 );
 
 /** Change-control evidence for a period. Jira administrators only: it lists everyone's activity. */
-resolver.define('evidenceReport', async ({ payload }: Req) =>
+resolver.define('evidenceReport', async ({ payload, context }: Req) =>
   safely(async () => {
     if (!(await isJiraAdmin())) throw new DomainError('Only Jira administrators can export audit evidence.', 'FORBIDDEN');
+    await syncAgentChecks(context);
     return evidenceReport(deps(), { from: payload.from, to: payload.to, projectKey: payload.projectKey });
   }),
 );
 
-resolver.define('verifyAudit', async () => safely(async () => verifyAuditTrail(deps())));
-
-resolver.define('recentReceipts', async () =>
+resolver.define('verifyAudit', async ({ context }: Req) =>
   safely(async () => {
+    await syncAgentChecks(context);
+    return verifyAuditTrail(deps());
+  }),
+);
+
+resolver.define('recentReceipts', async ({ context }: Req) =>
+  safely(async () => {
+    await syncAgentChecks(context);
     const d = deps();
     const latest = await d.store.latestReceipt();
     if (!latest) return [];

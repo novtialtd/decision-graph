@@ -11,6 +11,8 @@ export interface SharedProperties {
   /** The stored value, or null if the key does not exist. */
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
+  /** Delete a key; deleting a missing key is not an error. */
+  remove(key: string): Promise<void>;
 }
 
 /** A local store that can be refilled wholesale from the shared copy. */

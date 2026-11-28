@@ -3,9 +3,9 @@ import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { ActorType, ProposedAction, WorkItem } from '../domain/types';
 import { fetchWorkItem, requiredFieldIds } from '../adapters/jira';
-import { runCheck } from '../services/checks';
+import { checkForAgent, requestExceptionForAgent } from '../services/agent-outbox';
+import { jiraAppProperties } from '../adapters/app-properties';
 import { createDecision, getDecisionWithHistory } from '../services/decisions';
-import { requestException } from '../services/reviews';
 import { scopeMatches } from '../domain/scope';
 import { deps, safely } from './runtime';
 
@@ -60,7 +60,7 @@ function checkPlan(actorType: ActorType) {
         toStatus: str(payload.targetStatus, 'targetStatus', { required: false, max: 60 }) || undefined,
         item,
       };
-      return runCheck(d, action, { decisions });
+      return checkForAgent(d, jiraAppProperties, action, decisions);
     });
     return render(r, (o) => {
       const res = o.result;
@@ -70,7 +70,7 @@ function checkPlan(actorType: ActorType) {
         lines.push(`Decision ${v.decisionId} "${v.decisionTitle}" (owner account ${v.ownerAccountId})${via}${v.sourceUrl ? ` - ${v.sourceUrl}` : ''}`);
       }
       for (const c of o.conflicts) lines.push(`Conflict ${c.id} is open for the owner to review. To ask for an exception, call request-exception with this id.`);
-      lines.push(`Verdict: ${res.verdict.toUpperCase()}. Receipt #${o.receipt?.sequence}.`);
+      lines.push(`Verdict: ${res.verdict.toUpperCase()}. Recorded in the DecisionGraph audit trail (receipt ${o.receiptId}).`);
       if (res.verdict === 'block') lines.push('Do not carry out this plan unless the owner grants an exception.');
       return lines.join('\n');
     });
@@ -114,9 +114,11 @@ export async function requestExceptionAction(payload: Payload, ctx?: RequestCont
   const actor = accountOf(ctx);
   const r = await safely(async () => {
     if (!actor) throw new DomainError('Could not identify the requesting user.', 'FORBIDDEN');
-    return requestException(deps(), str(payload.conflictId, 'conflictId', { max: 64 }), payload.reason, actor);
+    const conflictId = str(payload.conflictId, 'conflictId', { max: 64 });
+    await requestExceptionForAgent(deps(), jiraAppProperties, conflictId, payload.reason, actor);
+    return conflictId;
   });
-  return render(r, (c) => `Exception requested on conflict ${c.id}. The decision owner will review it; the plan stays blocked until then.`);
+  return render(r, (id) => `Exception requested on conflict ${id}. It is in the decision owner's review queue in Jira; the plan stays blocked until they decide.`);
 }
 
 /**
