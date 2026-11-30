@@ -106,9 +106,15 @@ export async function onIssueLinkEvent(event: IssueLinkEvent): Promise<void> {
   }
 }
 
+/** One line per warm runtime: enough to see it runs, without a line every five minutes. */
+let syncLogged = false;
+
 /** Every five minutes: record what agents checked elsewhere, so owners hear about it without opening the app. */
 export async function agentSync(event?: { context?: { installContext?: string } }, context?: { installContext?: string }): Promise<void> {
-  if (!installContextOf(context, event?.context)) console.warn('agentSync: Forge did not say which installation this is; skipped');
+  const where = installContextOf(context, event?.context);
+  if (!where) console.warn('agentSync: Forge did not say which installation this is; skipped');
+  else if (!syncLogged) console.log(`agentSync running in ${where}`);
+  syncLogged = true;
   await syncAgentChecks(context, event?.context);
 }
 
