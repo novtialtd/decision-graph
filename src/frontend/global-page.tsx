@@ -232,6 +232,9 @@ function Activity() {
   const verify = async () => {
     setAudit('Verifying…');
     const r = await call<{ checked: number; brokenAt: number | null }>('verifyAudit');
+    // Show the same receipts that were just verified.
+    void receipts.reload();
+    void h.reload();
     setAudit(!r.ok ? r.error : r.data.brokenAt === null ? `Audit trail intact: ${r.data.checked} receipts verified.` : `Audit trail broken at receipt #${r.data.brokenAt}.`);
   };
   return (
