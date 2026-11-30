@@ -39,7 +39,12 @@ const STATUSES: DecisionStatus[] = ['proposed', 'accepted', 'superseded', 'depre
 
 const resolver = new Resolver();
 
-resolver.define('whoami', async ({ context }: Req) => safely(async () => ({ accountId: actor(context) })));
+resolver.define('whoami', async ({ context }: Req) =>
+  safely(async () => {
+    console.log(`DecisionGraph page opened (install ${context.installContext ?? 'unknown'})`);
+    return { accountId: actor(context) };
+  }),
+);
 
 /** Issue panel: what applies, what conflicts (preview, not recorded), open conflicts, owner teams. */
 resolver.define('issuePanel', async ({ context }: Req) =>

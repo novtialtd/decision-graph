@@ -47,7 +47,7 @@ function App() {
   const [mode, setMode] = useState<{ kind: 'view' } | { kind: 'new' } | { kind: 'supersede'; d: Decision }>({ kind: 'view' });
 
   if (loading && !data) return <Loading what="decision record" />;
-  if (error) return <ErrorBox error={error} />;
+  if (error) return <ErrorBox error={error} onRetry={() => void reload()} />;
   if (!data) return null;
 
   const siteUrl = (context as { siteUrl?: string } | undefined)?.siteUrl;

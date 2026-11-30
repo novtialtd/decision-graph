@@ -158,7 +158,7 @@ function ApplicableRow({ d }: { d: Decision }) {
 function App() {
   const { loading, data, error, reload } = useResolver<PanelData>('issuePanel');
   if (loading && !data) return <Loading what="decisions" />;
-  if (error) return <ErrorBox error={error} />;
+  if (error) return <ErrorBox error={error} onRetry={() => void reload()} />;
   if (!data) return null;
 
   const byId = new Map(data.applicable.map((d) => [d.id, d]));

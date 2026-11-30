@@ -74,7 +74,7 @@ function ReviewQueue({ me }: { me: string }) {
     else setMsg(r.error);
   };
   if (loading && !queue) return <Loading what="your review queue" />;
-  if (error) return <ErrorBox error={error} />;
+  if (error) return <ErrorBox error={error} onRetry={() => void reload()} />;
   const data = queue?.conflicts ?? [];
   const reports = queue?.reports ?? [];
   const due = queue?.due ?? [];
@@ -172,7 +172,7 @@ function Register({ me }: { me: string }) {
     return <DecisionForm title="Record a decision" me={me} defaultOwner={me} onDone={() => { setMode('list'); void reload(); }} onCancel={() => setMode('list')} />;
   }
   if (loading && !data) return <Loading what="decisions" />;
-  if (error) return <ErrorBox error={error} />;
+  if (error) return <ErrorBox error={error} onRetry={() => void reload()} />;
   const rows = (data ?? []).map((d) => ({
     key: d.id,
     cells: [
@@ -222,7 +222,7 @@ function Activity() {
   const receipts = useResolver<Receipt[]>('recentReceipts');
   const [audit, setAudit] = useState<string>();
   if (h.loading && !h.data) return <Loading what="activity" />;
-  if (h.error) return <ErrorBox error={h.error} />;
+  if (h.error) return <ErrorBox error={h.error} onRetry={() => void h.reload()} />;
   const s = h.data!.summary;
   const verify = async () => {
     setAudit('Verifying…');
@@ -386,7 +386,7 @@ function Setup() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
   if (loading && !data) return <Loading what="setup" />;
-  if (error || !data) return <ErrorBox error={error ?? 'Could not load setup.'} />;
+  if (error || !data) return <ErrorBox error={error ?? 'Could not load setup.'} onRetry={() => void reload()} />;
 
   const toggleTwg = async () => {
     setBusy(true);
@@ -500,7 +500,7 @@ function Setup() {
 function App() {
   const who = useResolver<{ accountId: string }>('whoami');
   if (who.loading) return <Loading what="DecisionGraph" />;
-  if (who.error || !who.data) return <ErrorBox error={who.error ?? 'Not signed in.'} />;
+  if (who.error || !who.data) return <ErrorBox error={who.error ?? 'Not signed in.'} onRetry={() => void who.reload()} />;
   const me = who.data.accountId;
   return (
     <Stack space="space.200">

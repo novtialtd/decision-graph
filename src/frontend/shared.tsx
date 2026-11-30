@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@forge/bridge';
-import { Box, Inline, Link, Lozenge, SectionMessage, Spinner, Stack, Text, User, xcss } from '@forge/react';
+import { Box, Button, Inline, Link, Lozenge, SectionMessage, Spinner, Stack, Text, User, xcss } from '@forge/react';
 import type { Decision, Verdict } from '../domain/types';
 import { describeDecisionRules } from '../domain/describe';
 
@@ -16,19 +16,39 @@ export async function call<T>(fn: string, payload: Record<string, unknown> = {})
   }
 }
 
+/** A page load that gets no answer in this time is retried once, then reported. */
+const LOAD_TIMEOUT_MS = 15_000;
+
+/**
+ * Like call, for loading data only. A call that the browser never delivers would otherwise leave
+ * the page on its spinner for good. Repeating a load is safe; never use this for changes.
+ */
+async function load<T>(fn: string, payload: Record<string, unknown>): Promise<Result<T>> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), LOAD_TIMEOUT_MS);
+    });
+    const r = await Promise.race([call<T>(fn, payload), late]);
+    clearTimeout(timer);
+    if (r) return r;
+  }
+  return { ok: false, error: 'DecisionGraph did not answer. Try again, or refresh the page.', code: 'TIMEOUT' };
+}
+
 /** Load data from a resolver with loading, error and reload state. */
 export function useResolver<T>(fn: string, payload: Record<string, unknown> = {}) {
   const [state, setState] = useState<{ loading: boolean; data?: T; error?: string }>({ loading: true });
   const key = JSON.stringify(payload);
-  const load = useCallback(async () => {
+  const reload = useCallback(async () => {
     setState((s) => ({ ...s, loading: true }));
-    const r = await call<T>(fn, JSON.parse(key));
+    const r = await load<T>(fn, JSON.parse(key));
     setState(r.ok ? { loading: false, data: r.data } : { loading: false, error: r.error });
   }, [fn, key]);
   useEffect(() => {
-    void load();
-  }, [load]);
-  return { ...state, reload: load };
+    void reload();
+  }, [reload]);
+  return { ...state, reload };
 }
 
 export function Loading({ what }: { what: string }) {
@@ -40,10 +60,11 @@ export function Loading({ what }: { what: string }) {
   );
 }
 
-export function ErrorBox({ error }: { error: string }) {
+export function ErrorBox({ error, onRetry }: { error: string; onRetry?: () => void }) {
   return (
     <SectionMessage appearance="error" title="Something went wrong">
       <Text>{error}</Text>
+      {onRetry ? <Button onClick={onRetry}>Try again</Button> : null}
     </SectionMessage>
   );
 }
