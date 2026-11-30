@@ -31,7 +31,7 @@ import type { HealthSummary } from '../services/audit';
 import { DecisionForm } from './decision-form';
 import { AffectedWork, TrialPanel } from './impact';
 import type { PathOverride } from '../domain/graph';
-import { call, DecisionSummary, ErrorBox, Loading, StatusLozenge, useResolver, VerdictLozenge } from './shared';
+import { call, DecisionSummary, ErrorBox, Loading, RequestNote, StatusLozenge, useResolver, VerdictLozenge } from './shared';
 
 const tile = xcss({ padding: 'space.150', backgroundColor: 'color.background.neutral', borderRadius: 'radius.medium' });
 
@@ -148,7 +148,12 @@ function ReviewQueue({ me }: { me: string }) {
               {c.actorAccountId ? <User accountId={c.actorAccountId} /> : null}
               <Text size="small">{new Date(c.createdAt).toLocaleString()}</Text>
             </Inline>
-            {c.requestNote ? <Text size="small">Request: {c.requestNote}</Text> : null}
+            {c.requestNote ? <RequestNote label="Request" note={c.requestNote} /> : null}
+            {c.issueKey ? null : (
+              <Text size="small" color="color.text.subtle">
+                This plan has no Jira issue yet. Exceptions are granted per issue: create the issue, then check the plan again with its key.
+              </Text>
+            )}
             <Inline space="space.100">
               <Button appearance="primary" onClick={() => resolve(c, 'uphold')}>Uphold</Button>
               {c.issueKey ? <Button onClick={() => resolve(c, 'grant_exception')}>Grant exception</Button> : null}

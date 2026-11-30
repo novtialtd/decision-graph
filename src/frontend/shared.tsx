@@ -148,4 +148,18 @@ export function DecisionSummary({ d }: { d: Decision }) {
   );
 }
 
+/** An exception request, with the requester shown by name. Notes are stored as "reason (requested by <account id>)". */
+export function RequestNote({ label, note }: { label: string; note: string }) {
+  const m = /^([\s\S]*) \(requested by ([^\s()]+)\)$/.exec(note);
+  return (
+    <Inline space="space.100" alignBlock="center" shouldWrap>
+      <Text size="small">
+        {label}: {m ? m[1] : note}
+      </Text>
+      {m ? <Text size="small">Requested by</Text> : null}
+      {m ? <User accountId={m[2]} /> : null}
+    </Inline>
+  );
+}
+
 export const commaList = (s: string): string[] => s.split(',').map((x) => x.trim()).filter(Boolean);

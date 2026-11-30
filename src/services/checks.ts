@@ -58,6 +58,8 @@ async function openConflicts(
   receiptId: string,
   status: 'open' | 'shadow' = 'open',
   fixedIds: Record<string, string> = {},
+  /** When the check was made; an agent's check may be imported some time later. */
+  at: string = deps.now().toISOString(),
 ): Promise<Conflict[]> {
   const byDecision = new Map<string, Violation[]>();
   for (const v of violations) byDecision.set(v.decisionId, [...(byDecision.get(v.decisionId) ?? []), v]);
@@ -95,7 +97,7 @@ async function openConflicts(
       ...(vs[0].path ? { path: vs[0].path } : {}),
       status,
       receiptId,
-      createdAt: deps.now().toISOString(),
+      createdAt: at,
     };
     try {
       await deps.store.insertConflict(c);
@@ -152,9 +154,9 @@ export async function recordCheck(
   // imported it may still be writing them, or may have failed in between.
   const wantConflicts = opts.openConflicts ?? true;
   const conflicts =
-    wantConflicts && result.violations.length ? await openConflicts(deps, action, result.violations, receipt.id, 'open', opts.fixed?.conflictIds) : [];
+    wantConflicts && result.violations.length ? await openConflicts(deps, action, result.violations, receipt.id, 'open', opts.fixed?.conflictIds, result.evaluatedAt) : [];
   // Trial-run hits have no fixed ids, so only the reader that wrote the receipt records them.
-  if (wantConflicts && result.shadow.length && !existed) await openConflicts(deps, action, result.shadow, receipt.id, 'shadow');
+  if (wantConflicts && result.shadow.length && !existed) await openConflicts(deps, action, result.shadow, receipt.id, 'shadow', {}, result.evaluatedAt);
   return { result, receipt, conflicts, existed };
 }
 

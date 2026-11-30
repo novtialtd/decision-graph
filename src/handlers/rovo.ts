@@ -60,7 +60,7 @@ function checkPlan(actorType: ActorType) {
         toStatus: str(payload.targetStatus, 'targetStatus', { required: false, max: 60 }) || undefined,
         item,
       };
-      return checkForAgent(d, jiraAppProperties, action, decisions);
+      return { ...(await checkForAgent(d, jiraAppProperties, action, decisions)), issueKey };
     });
     return render(r, (o) => {
       const res = o.result;
@@ -70,6 +70,9 @@ function checkPlan(actorType: ActorType) {
         lines.push(`Decision ${v.decisionId} "${v.decisionTitle}" (owner account ${v.ownerAccountId})${via}${v.sourceUrl ? ` - ${v.sourceUrl}` : ''}`);
       }
       for (const c of o.conflicts) lines.push(`Conflict ${c.id} is open for the owner to review. To ask for an exception, call request-exception with this id.`);
+      if (o.conflicts.length && !o.issueKey) {
+        lines.push('This plan has no Jira issue. Exceptions are granted per issue, so tell the user: to get an exception, a person creates the issue, then asks again with its issue key. A request without an issue still reaches the owner, who can only uphold or change the decision.');
+      }
       lines.push(`Verdict: ${res.verdict.toUpperCase()}. Recorded in the DecisionGraph audit trail (receipt ${o.receiptId}).`);
       if (res.verdict === 'block') lines.push('Do not carry out this plan unless the owner grants an exception.');
       return lines.join('\n');

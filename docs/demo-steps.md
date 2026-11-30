@@ -35,7 +35,9 @@ Site: `one-atlas-ormi.atlassian.net` (Codegeist `forge site provision`, Rovo Ent
 | 10 | Exception is per issue | REST: MOBL-58 → In Progress; MOBL-60 → In Progress | MOBL-58 **HTTP 204**; MOBL-60 still **HTTP 400** |
 | 11 | Audit trail | Jira → DecisionGraph → Activity → Verify audit trail | "Audit trail intact: 10 receipts verified"; #9 MOBL-58 Clear (exception), #10 MOBL-60 Blocked |
 
-Known gap: "Agent checks (recent)" is 0 in Jira. The Rovo check ran in the Confluence installation ("Decision Keeper (Confluence)"), whose receipts and conflicts live in that installation's own SQL.
+| 12 | Agent check + exception request reach Jira (3.13.0, 30 Nov) | Rovo → Decision Keeper (Confluence) → "Plan for MOBL: let the mobile app bypass gateway auth for health checks…" → BLOCKED → request an exception → Confirm selected → reload DecisionGraph | Imported as receipt #13; "Agent proposal in MOBL" card with the request, same conflict id Rovo gave (16b72e44…) |
+
+Agent checks without an issue key cannot get an exception (exceptions are per issue); for the video, give the agent an issue key.
 
 For the video: keep Independent approval On and raise the conflicting issue from a second account, so the owner can grant it.
 

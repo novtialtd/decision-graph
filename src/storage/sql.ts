@@ -1,4 +1,5 @@
-import { sql, migrationRunner, ForgeSQLAPIError } from '@forge/sql';
+import { isDuplicateError } from './sql-errors';
+import { sql, migrationRunner } from '@forge/sql';
 import { DomainError } from '../domain/lifecycle';
 import type { Decision, DecisionException } from '../domain/types';
 import type { Receipt } from '../domain/receipt';
@@ -104,11 +105,6 @@ export async function runMigrations(): Promise<string[]> {
   return runner.run();
 }
 
-function isDuplicate(err: unknown): boolean {
-  const msg = err instanceof ForgeSQLAPIError || err instanceof Error ? err.message : String(err);
-  return /duplicate entry/i.test(msg);
-}
-
 type BodyRow = { body: string };
 const parse = <T>(rows: BodyRow[]): T[] => rows.map((r) => JSON.parse(r.body) as T);
 
@@ -151,7 +147,7 @@ export class SqlStore implements Store {
         .bindParams(d.id, d.status, d.ownerAccountId, d.sourcePageId ?? null, d.version, d.updatedAt, JSON.stringify(d))
         .execute();
     } catch (e) {
-      if (isDuplicate(e)) throw new DomainError('Decision already exists.', 'CONFLICT');
+      if (isDuplicateError(e)) throw new DomainError('Decision already exists.', 'CONFLICT');
       throw e;
     }
   }
@@ -224,7 +220,7 @@ export class SqlStore implements Store {
         .bindParams(r.sequence, r.id, r.issueKey ?? null, r.createdAt, JSON.stringify(r))
         .execute();
     } catch (e) {
-      if (isDuplicate(e)) throw new DomainError('Receipt sequence taken.', 'CONFLICT');
+      if (isDuplicateError(e)) throw new DomainError('Receipt sequence taken.', 'CONFLICT');
       throw e;
     }
   }

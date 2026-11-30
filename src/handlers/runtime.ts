@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DomainError } from '../domain/lifecycle';
 import { SqlStore, runMigrations } from '../storage/sql';
+import { isMissingTableError } from '../storage/sql-errors';
 import { JiraError } from '../adapters/jira';
 import { jiraAppProperties } from '../adapters/app-properties';
 import { withSharedDecisions } from '../storage/shared-decisions';
@@ -8,8 +9,6 @@ import type { Deps } from '../services/context';
 import { importOutbox } from '../services/agent-outbox';
 
 let cached: Deps | null = null;
-
-const MISSING_TABLE = /doesn't exist|does not exist|no such table|Unknown table/i;
 
 /**
  * The install event can arrive minutes after installation, so the first request may beat
@@ -25,7 +24,7 @@ export function selfHealing<T extends object>(store: T, migrate: () => Promise<u
         try {
           return await value.apply(target, args);
         } catch (e) {
-          if (!MISSING_TABLE.test((e as Error)?.message ?? '')) throw e;
+          if (!isMissingTableError(e)) throw e;
           healed ??= migrate();
           await healed;
           return value.apply(target, args);

@@ -102,6 +102,16 @@ describe('agent checks reach the Jira installation', () => {
     expect(jira.local.receipts).toHaveLength(1);
   });
 
+  it('dates the conflict when the agent checked, not when Jira imported it', async () => {
+    const jira = install();
+    const confluence = install();
+    await createDecision(jira, { title: 'No card storage', statement: 'x', ownerAccountId: OWNER, scope: { projectKeys: ['PAY'] }, constraints: [{ kind: 'forbid_terms', terms: ['card number'] }] }, OWNER);
+    const out = await checkForAgent(confluence, shared, agentPlan());
+    clock += 3600;
+    await importOutbox(jira, shared);
+    expect((await myReviewQueue(jira, OWNER))[0].createdAt).toBe(out.result.evaluatedAt);
+  });
+
   it('importing twice, or from two pages at once, records each check once and keeps the chain intact', async () => {
     const jira = install();
     const confluence = install();
