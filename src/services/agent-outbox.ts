@@ -1,7 +1,7 @@
 import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { CheckResult, Decision, ProposedAction } from '../domain/types';
-import type { SharedProperties } from '../storage/shared-decisions';
+import { safeParse, type SharedProperties } from '../storage/shared-decisions';
 import type { Deps } from './context';
 import { conflictAliasKey, evaluate, recordCheck } from './checks';
 import { requestException } from './reviews';
@@ -74,13 +74,18 @@ export async function requestExceptionForAgent(deps: Deps, shared: SharedPropert
 
 /**
  * Import pending agent checks and requests into this installation's database. Call it only in
- * the Jira installation. Stops at the first unexpected failure so later entries keep their order.
+ * the Jira installation. An entry is removed only once it has been processed. Stops at the first unexpected failure so later entries keep their order.
  */
 export async function importOutbox(deps: Deps, shared: SharedProperties): Promise<number> {
   const keys = (await shared.listKeys()).filter((k) => k.startsWith(OUTBOX_PREFIX)).sort();
   let imported = 0;
   for (const key of keys) {
-    const entry = (await shared.get(key)) as Entry | null;
+    const raw = await shared.get(key);
+    if (raw === null) {
+      console.log(`Outbox entry ${key} has no value; another reader probably imported it`);
+      continue;
+    }
+    const entry = (typeof raw === 'string' ? safeParse(raw) : raw) as Entry | null;
     if (entry?.kind === 'check') {
       const r = await recordCheck(deps, entry.action, entry.result, entry.graphAt, { fixed: { receiptId: entry.receiptId, conflictIds: entry.conflictIds } });
       console.log(`Imported ${key}: receipt #${r.receipt.sequence}${r.existed ? ' (already there)' : ''}, conflicts ${r.conflicts.map((c) => c.id).join(', ') || 'none'}`);
@@ -95,7 +100,9 @@ export async function importOutbox(deps: Deps, shared: SharedProperties): Promis
         console.warn(`Agent exception request for ${entry.conflictId} dropped: ${e.message}`);
       }
     } else {
-      console.warn(`Outbox entry ${key} was empty or unreadable; removing it`);
+      // Never discard what could be an audit record.
+      console.error(`Outbox entry ${key} is unreadable (${typeof raw}); left in place`);
+      continue;
     }
     await shared.remove(key);
     imported++;

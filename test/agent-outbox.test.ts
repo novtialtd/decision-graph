@@ -11,12 +11,15 @@ import { action, NOW, OWNER } from './fixtures';
 
 class FakeProperties implements SharedProperties {
   data = new Map<string, string>();
+  /** Jira returns the stored value as a JSON string. */
+  asText = false;
   async listKeys() {
     return [...this.data.keys()];
   }
   async get(key: string) {
     const v = this.data.get(key);
-    return v === undefined ? null : JSON.parse(v);
+    if (v === undefined) return null;
+    return this.asText ? v : JSON.parse(v);
   }
   async put(key: string, value: unknown) {
     this.data.set(key, JSON.stringify(value));
@@ -73,6 +76,30 @@ describe('agent checks reach the Jira installation', () => {
     await importOutbox(jira, shared);
     const [c] = await myReviewQueue(jira, OWNER);
     expect(c.requestNote).toContain('Legacy import, one week only');
+  });
+
+  it('imports entries that Jira returns as JSON text', async () => {
+    const jira = install();
+    const confluence = install();
+    await createDecision(jira, { title: 'No card storage', statement: 'x', ownerAccountId: OWNER, scope: { projectKeys: ['PAY'] }, constraints: [{ kind: 'forbid_terms', terms: ['card number'] }] }, OWNER);
+    shared.asText = true;
+    const out = await checkForAgent(confluence, shared, agentPlan());
+    await requestExceptionForAgent(confluence, shared, out.conflicts[0].id, 'One week only', 'acc-dev');
+    expect(await importOutbox(jira, shared)).toBe(2);
+    const [c] = await myReviewQueue(jira, OWNER);
+    expect(c.id).toBe(out.conflicts[0].id);
+    expect(c.requestNote).toContain('One week only');
+    expect(outbox()).toEqual([]);
+  });
+
+  it('keeps an entry it cannot read, and still imports the rest', async () => {
+    const jira = install();
+    const bad = `${OUTBOX_PREFIX}000000000000001-bad`;
+    await shared.put(bad, 'not an entry');
+    await checkForAgent(jira, shared, agentPlan());
+    expect(await importOutbox(jira, shared)).toBe(1);
+    expect(outbox()).toEqual([bad]);
+    expect(jira.local.receipts).toHaveLength(1);
   });
 
   it('importing twice, or from two pages at once, records each check once and keeps the chain intact', async () => {

@@ -8,7 +8,7 @@ import type { Conflict, Store } from './store';
  */
 export interface SharedProperties {
   listKeys(): Promise<string[]>;
-  /** The stored value, or null if the key does not exist. */
+  /** The stored value, or null if the key does not exist. Jira may return it as a JSON string. */
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
   /** Delete a key; deleting a missing key is not an error. */
@@ -47,7 +47,7 @@ function asConflicts(v: unknown): Conflict[] {
   return Array.isArray(hits) ? (hits as Conflict[]).filter((c) => c && typeof c.id === 'string') : [];
 }
 
-function safeParse(s: string): unknown {
+export function safeParse(s: string): unknown {
   try {
     return JSON.parse(s);
   } catch {
