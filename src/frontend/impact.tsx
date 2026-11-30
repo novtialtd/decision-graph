@@ -1,9 +1,38 @@
 import React, { useState } from 'react';
-import { Button, DynamicTable, Inline, Link, Lozenge, SectionMessage, Stack, Text } from '@forge/react';
+import { Button, ButtonGroup, DynamicTable, Inline, Link, Lozenge, SectionMessage, Stack, Text } from '@forge/react';
 import type { ImpactResult } from '../services/impact';
+import type { Decision } from '../domain/types';
+import { isSiteWideBlock } from '../domain/engine';
 import { call } from './shared';
 
 export type { ImpactResult };
+
+/** Accept, reject, supersede or retire: for the owner, and for administrators on site-wide blocking decisions. */
+export function OwnerActions({ d, me, isAdmin = false, onChange, onSupersede }: { d: Decision; me: string; isAdmin?: boolean; onChange: () => void; onSupersede?: () => void }) {
+  const [error, setError] = useState<string>();
+  const siteWide = isSiteWideBlock(d);
+  const isOwner = d.ownerAccountId === me;
+  if (!isOwner && !(siteWide && isAdmin)) return null;
+  const change = async (to: string) => {
+    const r = await call('changeStatus', { id: d.id, to });
+    if (!r.ok) setError(r.error);
+    else onChange();
+  };
+  return (
+    <Stack space="space.050">
+      {d.status === 'proposed' && siteWide ? <Text size="small">This can block work in every project, so a Jira administrator must accept it.</Text> : null}
+      <ButtonGroup>
+        {d.status === 'proposed' && (!siteWide || isAdmin) ? (
+          <Button appearance="primary" onClick={() => change('accepted')}>Accept and enforce</Button>
+        ) : null}
+        {d.status === 'proposed' ? <Button onClick={() => change('rejected')}>Reject</Button> : null}
+        {d.status === 'accepted' && isOwner && onSupersede ? <Button onClick={onSupersede}>Supersede</Button> : null}
+        {d.status === 'accepted' ? <Button appearance="subtle" onClick={() => change('deprecated')}>Retire</Button> : null}
+      </ButtonGroup>
+      {error ? <Text color="color.text.danger">{error}</Text> : null}
+    </Stack>
+  );
+}
 
 export function ImpactList({ report }: { report: ImpactResult }) {
   const open = report.affected.filter((a) => !a.waived);

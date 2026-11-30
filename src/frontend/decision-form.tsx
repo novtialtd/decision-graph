@@ -1,3 +1,4 @@
+import { isSiteWideBlock } from '../domain/engine';
 import React, { useState } from 'react';
 import {
   Button,
@@ -314,6 +315,9 @@ export function DecisionForm(props: DecisionFormProps) {
       </ButtonGroup>
       {owner !== props.me ? (
         <Text size="small">The owner will need to accept this decision before it is enforced.</Text>
+      ) : null}
+      {isSiteWideBlock({ reach: reach === 'auto' ? undefined : (reach as Decision['reach']), sourcePageId: sourcePage, enforcement, agentPolicy: agentStrict ? 'require_human' : 'same', scope: { projectKeys: commaList(projects), labels: commaList(scopeLabels), issueTypes: [], components: [] } }) ? (
+        <Text size="small">This can block work in every project, so a Jira administrator must accept it before it is enforced. Name the Jira projects it covers to avoid that.</Text>
       ) : null}
     </Stack>
   );

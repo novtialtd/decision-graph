@@ -87,13 +87,23 @@ export async function evidenceReport(deps: Deps, input: { from?: unknown; to?: u
     seq = page[page.length - 1].sequence + 1;
   }
 
-  const resolved = (await deps.store.listConflicts({ limit: MAX_ROWS })).filter(
-    (c) => ['excepted', 'upheld', 'withdrawn'].includes(c.status) && c.resolvedAt && c.resolvedAt >= start && c.resolvedAt <= end && (!projectKey || c.projectKey === projectKey),
-  );
+  const resolved = new Map<string, Conflict>();
+  for (const status of ['excepted', 'upheld', 'withdrawn'] as const) {
+    for (let offset = 0; ; offset += PAGE) {
+      const page = await deps.store.listConflicts({ status, limit: PAGE, offset });
+      for (const c of page) {
+        if (c.resolvedAt && c.resolvedAt >= start && c.resolvedAt <= end && (!projectKey || c.projectKey === projectKey)) {
+          if (resolved.size >= MAX_ROWS) truncated = true;
+          else resolved.set(c.id, c);
+        }
+      }
+      if (page.length < PAGE || truncated) break;
+    }
+  }
 
   const chain = await verifyAuditTrail(deps);
   const rows = receipts.map((r) => toRow(r, decisions));
-  const approvals = resolved.map((c) => toApproval(c, decisions)).sort((a, b) => a.resolvedAt.localeCompare(b.resolvedAt));
+  const approvals = [...resolved.values()].map((c) => toApproval(c, decisions)).sort((a, b) => a.resolvedAt.localeCompare(b.resolvedAt));
   return {
     from,
     to,
@@ -145,7 +155,7 @@ function toApproval(c: Conflict, titles: Map<string, string>): ApprovalRow {
     raisedAt: c.createdAt,
     resolvedAt: c.resolvedAt ?? '',
     note: c.resolutionNote ?? '',
-    selfApproved: !!c.actorAccountId && c.actorAccountId === c.resolvedByAccountId,
+    selfApproved: !!c.resolvedByAccountId && (c.actorAccountId === c.resolvedByAccountId || (c.raisedBy ?? []).includes(c.resolvedByAccountId)),
   };
 }
 

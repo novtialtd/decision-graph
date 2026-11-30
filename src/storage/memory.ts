@@ -52,6 +52,9 @@ export class MemoryStore implements Store {
   async replaceAllDecisions(ds: Decision[]) {
     this.decisions = new Map(ds.map((d) => [d.id, clone(d)]));
   }
+  async upsertDecision(d: Decision) {
+    this.decisions.set(d.id, clone(d));
+  }
   async getDecision(id: string) {
     const d = this.decisions.get(id);
     return d ? clone(d) : null;
@@ -73,6 +76,7 @@ export class MemoryStore implements Store {
       .map(clone);
   }
   async insertException(e: DecisionException) {
+    if (this.exceptions.some((x) => x.id === e.id)) throw new Error("Duplicate entry for key 'PRIMARY'");
     this.exceptions.push(clone(e));
   }
 
@@ -88,28 +92,33 @@ export class MemoryStore implements Store {
   async listReceipts(o: { fromSequence?: number; limit: number; issueKey?: string }) {
     return this.receipts
       .filter((r) => (o.fromSequence === undefined || r.sequence >= o.fromSequence) && (!o.issueKey || r.issueKey === o.issueKey))
-      .slice(0, o.limit)
+      .slice(0, Math.min(500, o.limit))
       .map(clone);
   }
 
   async insertConflict(c: Conflict) {
+    if (this.conflicts.has(c.id)) throw new DomainError('Conflict already exists.', 'CONFLICT');
     this.conflicts.set(c.id, clone(c));
   }
   async getConflict(id: string) {
     const c = this.conflicts.get(id);
     return c ? clone(c) : null;
   }
-  async updateConflict(c: Conflict) {
-    if (!this.conflicts.has(c.id)) throw new DomainError('Conflict not found.', 'NOT_FOUND');
+  async updateConflict(c: Conflict, expectedStatus: Conflict['status']) {
+    const cur = this.conflicts.get(c.id);
+    if (!cur) throw new DomainError('Conflict not found.', 'NOT_FOUND');
+    if (cur.status !== expectedStatus) throw new DomainError('This conflict is already resolved.', 'CONFLICT');
     this.conflicts.set(c.id, clone(c));
   }
-  async listConflicts(f: { status?: Conflict['status']; ownerDecisionIds?: string[]; issueKey?: string; limit: number }) {
+  async listConflicts(f: { status?: Conflict['status']; ownerDecisionIds?: string[]; issueKey?: string; limit: number; offset?: number }) {
+    const from = f.offset ?? 0;
     return [...this.conflicts.values()]
       .filter((c) => !f.status || c.status === f.status)
       .filter((c) => !f.ownerDecisionIds || f.ownerDecisionIds.includes(c.decisionId))
       .filter((c) => !f.issueKey || c.issueKey === f.issueKey)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, f.limit)
+      // The real store never returns more than 500 rows at once.
+      .slice(from, from + Math.min(500, f.limit))
       .map(clone);
   }
 }

@@ -1,6 +1,6 @@
 import api, { route } from '@forge/api';
 import { JiraError } from './jira';
-import type { SharedProperties } from '../storage/shared-decisions';
+import type { SharedProperties } from '../storage/shared-map';
 
 /**
  * Jira app properties: key-value storage owned by this app on the site. Only the app can read or

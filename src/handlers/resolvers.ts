@@ -2,14 +2,15 @@ import Resolver from '@forge/resolver';
 import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { DecisionStatus } from '../domain/types';
-import { fetchWorkItem, requiredFieldIds, isJiraAdmin, forgeDemoJira, forgeWorkSearch, forgeGraphSource, accountInfo } from '../adapters/jira';
+import { fetchWorkItem, browsableProjects, jiraNotifier, requiredFieldIds, isJiraAdmin, forgeDemoJira, forgeWorkSearch, forgeGraphSource, accountInfo } from '../adapters/jira';
 import { refreshNeighbourhood, setPathOverride, reportsForOwner } from '../services/graph';
 import { enforceNow, confirmStillValid, reassignOwner } from '../services/decisions';
 import { decisionImpact, previewImpact } from '../services/impact';
 import { ownerTeams, pageOwnerAccountIds } from '../adapters/teamwork-graph';
 import { runCheck } from '../services/checks';
 import { changeStatus, createDecision, getDecisionWithHistory, listDecisions, supersedeDecision, decisionsDueForReview } from '../services/decisions';
-import { myReviewQueue, requestException, resolveConflict, type Resolution } from '../services/reviews';
+import { requestAndNotify } from '../services/agent-outbox';
+import { myReviewQueue, resolveConflict, type Resolution } from '../services/reviews';
 import { health, verifyAuditTrail } from '../services/audit';
 import { evidenceReport } from '../services/evidence';
 import { getSettings, updateSettings } from '../services/settings';
@@ -42,7 +43,7 @@ const resolver = new Resolver();
 resolver.define('whoami', async ({ context }: Req) =>
   safely(async () => {
     console.log(`DecisionGraph page opened (install ${context.installContext ?? 'unknown'})`);
-    return { accountId: actor(context) };
+    return { accountId: actor(context), isAdmin: await isJiraAdmin() };
   }),
 );
 
@@ -94,22 +95,22 @@ resolver.define('listDecisions', async ({ payload }: Req) =>
 
 resolver.define('getDecision', async ({ payload }: Req) => safely(async () => getDecisionWithHistory(deps(), str(payload.id, 'id', { max: 64 }))));
 
-resolver.define('createDecision', async ({ payload, context }: Req) => safely(async () => createDecision(deps(), payload.draft, actor(context))));
+resolver.define('createDecision', async ({ payload, context }: Req) => safely(async () => createDecision(deps(), payload.draft, actor(context), await isJiraAdmin())));
 
 resolver.define('changeStatus', async ({ payload, context }: Req) =>
   safely(async () => {
     const to = payload.to;
     if (to !== 'accepted' && to !== 'rejected' && to !== 'deprecated') throw new DomainError('Unsupported status change.', 'INVALID');
-    return changeStatus(deps(), str(payload.id, 'id', { max: 64 }), to, actor(context));
+    return changeStatus(deps(), str(payload.id, 'id', { max: 64 }), to, actor(context), await isJiraAdmin());
   }),
 );
 
 resolver.define('supersede', async ({ payload, context }: Req) =>
-  safely(async () => supersedeDecision(deps(), str(payload.id, 'id', { max: 64 }), payload.draft, actor(context))),
+  safely(async () => supersedeDecision(deps(), str(payload.id, 'id', { max: 64 }), payload.draft, actor(context), await isJiraAdmin())),
 );
 
 resolver.define('requestException', async ({ payload, context }: Req) =>
-  safely(async () => requestException(deps(), str(payload.conflictId, 'conflictId', { max: 64 }), payload.note, actor(context))),
+  safely(async () => requestAndNotify(deps(), str(payload.conflictId, 'conflictId', { max: 64 }), payload.note, actor(context), jiraNotifier)),
 );
 
 resolver.define('resolveConflict', async ({ payload, context }: Req) =>
@@ -149,7 +150,13 @@ resolver.define('enforceNow', async ({ payload, context }: Req) => safely(async 
 resolver.define('trialHits', async ({ payload, context }: Req) =>
   safely(async () => {
     actor(context);
-    return deps().store.listConflicts({ status: 'shadow', ownerDecisionIds: [str(payload.id, 'id', { max: 64 })], limit: 50 });
+    const me = actor(context);
+    const id = str(payload.id, 'id', { max: 64 });
+    const hits = await deps().store.listConflicts({ status: 'shadow', ownerDecisionIds: [id], limit: 50 });
+    const decision = await deps().store.getDecision(id);
+    if (decision?.ownerAccountId === me || (await isJiraAdmin())) return hits;
+    const visible = await browsableProjects(hits.map((c) => c.projectKey));
+    return hits.filter((c) => visible.has(c.projectKey));
   }),
 );
 
@@ -199,7 +206,13 @@ resolver.define('recentReceipts', async ({ context }: Req) =>
     const latest = await d.store.latestReceipt();
     if (!latest) return [];
     const rows = await d.store.listReceipts({ fromSequence: Math.max(1, latest.sequence - 24), limit: 25 });
-    return rows.reverse();
+    rows.reverse();
+    // The audit trail covers every project; people see the details of work in projects they can open.
+    if (await isJiraAdmin()) return rows;
+    const visible = await browsableProjects(rows.map((r) => r.projectKey));
+    return rows.map((r) =>
+      visible.has(r.projectKey) ? r : { id: r.id, sequence: r.sequence, verdict: r.verdict, actorType: r.actorType, actionType: r.actionType, projectKey: 'Hidden', createdAt: r.createdAt },
+    );
   }),
 );
 
@@ -212,7 +225,7 @@ resolver.define('pageDecisions', async ({ context }: Req) =>
     const decisions = await listDecisions(deps(), { sourcePageId: pageId });
     const twg = (await getSettings(deps())).teamworkGraph;
     const owners = twg && context.cloudId ? await pageOwnerAccountIds(`ari:cloud:confluence:${context.cloudId}:page/${pageId}`) : [];
-    return { me, pageId, decisions, suggestedOwner: owners[0] ?? me };
+    return { me, pageId, decisions, suggestedOwner: owners[0] ?? me, isAdmin: await isJiraAdmin() };
   }),
 );
 

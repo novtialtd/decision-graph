@@ -1,4 +1,4 @@
-import type { Decision, DecisionException, DecisionStatus } from '../domain/types';
+import type { Covered, Decision, DecisionException, DecisionStatus } from '../domain/types';
 import type { Receipt } from '../domain/receipt';
 import type { Edge, PathOverride } from '../domain/graph';
 
@@ -16,6 +16,10 @@ export interface Conflict {
   actorName?: string;
   message: string;
   evidence: string[];
+  /** What was found, per rule: an exception granted from this conflict covers exactly this. */
+  covers?: Covered[];
+  /** Other people who tried the same conflicting work. None of them may approve their own exception. */
+  raisedBy?: string[];
   /** For connected matches: the path from the work to the decision's page. */
   path?: string[];
   status: ConflictStatus;
@@ -54,8 +58,9 @@ export interface Store {
 
   insertConflict(c: Conflict): Promise<void>;
   getConflict(id: string): Promise<Conflict | null>;
-  updateConflict(c: Conflict): Promise<void>;
-  listConflicts(filter: { status?: ConflictStatus; ownerDecisionIds?: string[]; issueKey?: string; limit: number }): Promise<Conflict[]>;
+  /** Fails with CONFLICT if the stored status is no longer `expectedStatus`. */
+  updateConflict(c: Conflict, expectedStatus: ConflictStatus): Promise<void>;
+  listConflicts(filter: { status?: ConflictStatus; ownerDecisionIds?: string[]; issueKey?: string; limit: number; offset?: number }): Promise<Conflict[]>;
 
   getSetting(key: string): Promise<string | null>;
   setSetting(key: string, value: string): Promise<void>;

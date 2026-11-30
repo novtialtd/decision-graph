@@ -1,7 +1,7 @@
-import { check } from '../domain/engine';
+import { check, evidenceKeys } from '../domain/engine';
 import { DomainError } from '../domain/lifecycle';
 import { buildReceipt, type Receipt } from '../domain/receipt';
-import type { CheckResult, Decision, ProposedAction, Violation } from '../domain/types';
+import type { CheckResult, Covered, Decision, ProposedAction, Violation } from '../domain/types';
 import type { Conflict } from '../storage/store';
 import type { Deps } from './context';
 import { connectionsForItem } from './graph';
@@ -10,9 +10,13 @@ export interface CheckOutcome {
   result: CheckResult;
   receipt: Receipt;
   conflicts: Conflict[];
+  /** The conflicts this call created, as opposed to ones that already existed. */
+  created: Conflict[];
 }
 
-const MAX_RECEIPT_RETRIES = 5;
+const MAX_RECEIPT_RETRIES = 25;
+/** Checks that collide wait a random moment, so a burst spreads out instead of colliding again. */
+const backoff = (attempt: number) => new Promise((r) => setTimeout(r, Math.random() * Math.min(400, 25 * attempt)));
 
 /**
  * Append a receipt to the chain. With a fixed id (imported agent checks), a receipt that is
@@ -30,6 +34,7 @@ async function appendReceipt(
     const receipt = buildReceipt(action, result, prev, fixedId ?? deps.newId(), graphAt);
     try {
       await deps.store.insertReceipt(receipt);
+      await publishHead(deps, receipt);
       return { receipt, existed: false };
     } catch (e) {
       if (!(e instanceof DomainError && e.code === 'CONFLICT')) throw e;
@@ -39,9 +44,52 @@ async function appendReceipt(
         const found = recent.find((r) => r.id === fixedId);
         if (found) return { receipt: found, existed: true };
       }
+      await backoff(attempt + 1);
     }
   }
   throw new Error('Could not record the audit receipt after several attempts. Try again.');
+}
+
+/** Best effort: the check itself must not fail because its anchor could not be moved. */
+async function publishHead(deps: Deps, r: Receipt): Promise<void> {
+  try {
+    await deps.anchor?.advance({ sequence: r.sequence, hash: r.hash });
+  } catch (e) {
+    console.warn(`Could not move the audit anchor to receipt #${r.sequence}: ${(e as Error).message}`);
+  }
+}
+
+const coversOf = (vs: Violation[]): Covered[] => vs.map((v) => ({ constraintId: v.constraintId, evidence: v.evidence }));
+
+/**
+ * The same conflicting work was tried again: remember who tried, and show the owner anything new
+ * it now contains, so an exception never covers something the owner has not seen.
+ */
+async function addAttempt(deps: Deps, c: Conflict, action: ProposedAction, vs: Violation[]): Promise<Conflict> {
+  const who = action.actorAccountId;
+  const others = who && who !== c.actorAccountId && !c.raisedBy?.includes(who) ? [...(c.raisedBy ?? []), who].slice(-50) : c.raisedBy;
+  const known = new Set((c.covers ?? []).flatMap((x) => evidenceKeys(x.evidence).map((k) => `${x.constraintId}|${k}`)));
+  // Conflicts from before `covers` existed stay as they are: their exception covers the whole decision.
+  const fresh = c.covers ? vs.filter((v) => evidenceKeys(v.evidence).some((k) => !known.has(`${v.constraintId}|${k}`))) : [];
+  if (others === c.raisedBy && !fresh.length) return c;
+  const next: Conflict = {
+    ...c,
+    ...(others ? { raisedBy: others } : {}),
+    ...(fresh.length
+      ? {
+          covers: [...c.covers!, ...coversOf(fresh)],
+          evidence: [...new Set([...c.evidence, ...fresh.flatMap((v) => v.evidence)])],
+          message: [c.message, ...fresh.map((v) => v.message)].join(' ').slice(0, 4000),
+        }
+      : {}),
+  };
+  try {
+    await deps.store.updateConflict(next, c.status);
+    return next;
+  } catch (e) {
+    if (e instanceof DomainError && e.code === 'CONFLICT') return c; // resolved meanwhile
+    throw e;
+  }
 }
 
 export const conflictAliasKey = (id: string) => `conflict_alias_${id}`;
@@ -60,7 +108,7 @@ async function openConflicts(
   fixedIds: Record<string, string> = {},
   /** When the check was made; an agent's check may be imported some time later. */
   at: string = deps.now().toISOString(),
-): Promise<Conflict[]> {
+): Promise<{ conflicts: Conflict[]; created: Conflict[] }> {
   const byDecision = new Map<string, Violation[]>();
   for (const v of violations) byDecision.set(v.decisionId, [...(byDecision.get(v.decisionId) ?? []), v]);
 
@@ -69,6 +117,7 @@ async function openConflicts(
     : [];
 
   const out: Conflict[] = [];
+  const created: Conflict[] = [];
   for (const [decisionId, vs] of byDecision) {
     // An imported agent check may already have been recorded by another reader.
     const told = fixedIds[decisionId];
@@ -81,7 +130,7 @@ async function openConflicts(
     if (open) {
       // An agent was already told the id it chose; point that id at the conflict being reused.
       if (told && told !== open.id) await deps.store.setSetting(conflictAliasKey(told), open.id);
-      out.push(open);
+      out.push(status === 'open' ? await addAttempt(deps, open, action, vs) : open);
       continue;
     }
     const c: Conflict = {
@@ -94,6 +143,7 @@ async function openConflicts(
       actorName: action.actorName,
       message: vs.map((v) => v.message).join(' '),
       evidence: vs.flatMap((v) => v.evidence),
+      covers: coversOf(vs),
       ...(vs[0].path ? { path: vs[0].path } : {}),
       status,
       receiptId,
@@ -109,8 +159,9 @@ async function openConflicts(
       continue;
     }
     out.push(c);
+    created.push(c);
   }
-  return out;
+  return { conflicts: out, created };
 }
 
 export interface CheckOptions {
@@ -127,12 +178,14 @@ export async function evaluate(
   deps: Deps,
   action: ProposedAction,
   accepted?: Decision[],
+  /** The caller has just read this item's links, so the age of the last full refresh does not matter. */
+  linksFresh = false,
 ): Promise<{ result: CheckResult; graphAt: string | null }> {
   const [decisions, exceptions] = await Promise.all([
     accepted ? Promise.resolve(accepted.filter((d) => d.status === 'accepted')) : deps.store.listDecisions({ statuses: ['accepted'] }),
     action.item.key ? deps.store.listExceptions({ issueKey: action.item.key }) : Promise.resolve([]),
   ]);
-  const graph = await connectionsForItem(deps, action.item.key, decisions);
+  const graph = await connectionsForItem(deps, action.item.key, decisions, linksFresh);
   const result = check({ action, decisions, exceptions, now: deps.now(), connections: graph.connections, graphStale: graph.stale });
   return { result, graphAt: graph.connections.size ? graph.graphAt : null };
 }
@@ -153,16 +206,18 @@ export async function recordCheck(
   // Even when the receipt was already imported, make sure its conflicts exist: the reader that
   // imported it may still be writing them, or may have failed in between.
   const wantConflicts = opts.openConflicts ?? true;
-  const conflicts =
-    wantConflicts && result.violations.length ? await openConflicts(deps, action, result.violations, receipt.id, 'open', opts.fixed?.conflictIds, result.evaluatedAt) : [];
+  const { conflicts, created } =
+    wantConflicts && result.violations.length
+      ? await openConflicts(deps, action, result.violations, receipt.id, 'open', opts.fixed?.conflictIds, result.evaluatedAt)
+      : { conflicts: [], created: [] };
   // Trial-run hits have no fixed ids, so only the reader that wrote the receipt records them.
   if (wantConflicts && result.shadow.length && !existed) await openConflicts(deps, action, result.shadow, receipt.id, 'shadow', {}, result.evaluatedAt);
-  return { result, receipt, conflicts, existed };
+  return { result, receipt, conflicts, created, existed };
 }
 
-export async function runCheck(deps: Deps, action: ProposedAction, opts: CheckOptions = {}): Promise<CheckOutcome | { result: CheckResult; receipt: null; conflicts: [] }> {
+export async function runCheck(deps: Deps, action: ProposedAction, opts: CheckOptions = {}): Promise<CheckOutcome | { result: CheckResult; receipt: null; conflicts: []; created: [] }> {
   const { result, graphAt } = await evaluate(deps, action, opts.decisions);
-  if (!(opts.record ?? true)) return { result, receipt: null, conflicts: [] };
+  if (!(opts.record ?? true)) return { result, receipt: null, conflicts: [], created: [] };
   const { existed: _existed, ...outcome } = await recordCheck(deps, action, result, graphAt, { openConflicts: opts.openConflicts });
   return outcome;
 }

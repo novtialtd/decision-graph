@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { getAppContext } from '@forge/api';
 import { DomainError } from '../domain/lifecycle';
 import { SqlStore, runMigrations } from '../storage/sql';
 import { isMissingTableError } from '../storage/sql-errors';
-import { JiraError } from '../adapters/jira';
+import { JiraError, jiraNotifier } from '../adapters/jira';
 import { jiraAppProperties } from '../adapters/app-properties';
+import { auditAnchor } from '../adapters/audit-anchor';
 import { withSharedDecisions } from '../storage/shared-decisions';
 import type { Deps } from '../services/context';
-import { importOutbox } from '../services/agent-outbox';
+import { importOutbox, publishOpenConflicts } from '../services/agent-outbox';
 
 let cached: Deps | null = null;
 
@@ -38,7 +40,7 @@ export function deps(): Deps {
   if (!cached) {
     // Decisions are shared across the Jira and Confluence installations; everything else is local SQL.
     const store = withSharedDecisions(selfHealing(new SqlStore(), runMigrations), jiraAppProperties, () => randomUUID());
-    cached = { store, now: () => new Date(), newId: () => randomUUID() };
+    cached = { store, now: () => new Date(), newId: () => randomUUID(), anchor: auditAnchor(jiraAppProperties) };
   }
   return cached;
 }
@@ -67,15 +69,31 @@ export function failClosed(): boolean {
   return (process.env.FAIL_MODE ?? 'open').toLowerCase() === 'closed';
 }
 
+/** Where this invocation runs, e.g. ari:cloud:jira::site/<cloudId>. Undefined when Forge does not say. */
+export function installContextOf(...contexts: ({ installContext?: string } | undefined)[]): string | undefined {
+  const given = contexts.find((c) => typeof c?.installContext === 'string')?.installContext;
+  if (given) return given;
+  try {
+    return getAppContext().installation?.contexts?.map(String)[0];
+  } catch {
+    return undefined;
+  }
+}
+
+/** Jira holds the audit trail and review queue. When in doubt the answer is no: the check is queued instead. */
+export const runsInJira = (...contexts: ({ installContext?: string } | undefined)[]): boolean =>
+  installContextOf(...contexts)?.startsWith('ari:cloud:jira') ?? false;
+
 /**
  * Bring agent checks made in either installation into this one (see services/agent-outbox.ts).
  * Only the Jira installation imports; a failure is logged and never breaks the page.
  */
-export async function syncAgentChecks(context?: { installContext?: string }): Promise<void> {
-  if (context?.installContext && !context.installContext.startsWith('ari:cloud:jira')) return;
+export async function syncAgentChecks(...contexts: ({ installContext?: string } | undefined)[]): Promise<void> {
+  if (!runsInJira(...contexts)) return;
   try {
-    const n = await importOutbox(deps(), jiraAppProperties);
-    if (n) console.log(`Imported ${n} agent outbox entr${n === 1 ? 'y' : 'ies'} (install ${context?.installContext ?? 'unknown'})`);
+    const n = await importOutbox(deps(), jiraAppProperties, jiraNotifier);
+    if (n) console.log(`Imported ${n} agent outbox entr${n === 1 ? 'y' : 'ies'} (install ${installContextOf(...contexts)})`);
+    await publishOpenConflicts(deps(), jiraAppProperties);
   } catch (e) {
     console.error('Importing agent checks failed; will retry on the next read', e);
   }

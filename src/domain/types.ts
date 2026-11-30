@@ -154,6 +154,12 @@ export interface ProposedAction {
   item: WorkItem;
 }
 
+/** One rule and the evidence it found, as shown to the owner. */
+export interface Covered {
+  constraintId: string;
+  evidence: string[];
+}
+
 /** An owner-granted exception for one decision on one work item. */
 export interface DecisionException {
   id: string;
@@ -161,6 +167,8 @@ export interface DecisionException {
   issueKey: string;
   grantedByAccountId: string;
   reason: string;
+  /** What the owner saw and allowed. Absent on exceptions granted before this existed: they cover everything. */
+  covers?: Covered[];
   expiresAt?: string;
   createdAt: string;
 }

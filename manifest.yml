@@ -63,6 +63,9 @@ modules:
     - key: decisiongraph-migrate-hourly
       function: migrate
       interval: hour
+    - key: decisiongraph-agent-sync
+      function: agent-sync
+      interval: fiveMinute
     - key: decisiongraph-graph-daily
       function: graph-sweep
       interval: day
@@ -136,11 +139,6 @@ modules:
           type: string
           required: false
           description: Comma-separated components the work will be in.
-        agentName:
-          title: Agent name
-          type: string
-          required: false
-          description: Name of the agent asking, for the audit trail.
 
     - key: check-plan-tool
       name: Check plan against decisions
@@ -170,6 +168,16 @@ modules:
           type: string
           required: false
           description: The status you intend to move the work to, if any.
+        labels:
+          title: Labels
+          type: string
+          required: false
+          description: Comma-separated labels the work will carry.
+        components:
+          title: Components
+          type: string
+          required: false
+          description: Comma-separated components the work will be in.
         agentName:
           title: Agent name
           type: string
@@ -285,6 +293,7 @@ modules:
         - check-plan-tool
         - list-decisions
         - explain-decision
+        - request-exception
 
   # ---------- Functions ----------
   function:
@@ -296,6 +305,8 @@ modules:
       handler: index.onIssueEvent
     - key: migrate
       handler: index.migrate
+    - key: agent-sync
+      handler: index.agentSync
     - key: on-issue-link-event
       handler: index.onIssueLinkEvent
     - key: graph-sweep

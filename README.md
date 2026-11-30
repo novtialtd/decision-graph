@@ -7,7 +7,7 @@ Teams record decisions in Confluence, then forget them. Months later someone, or
 1. **Record:** a decision becomes a structured record with an owner, a scope and enforceable rules (Confluence macro, global page, or drafted by the Rovo agent).
 2. **Check:** every Jira transition, issue change, Rovo agent plan and external MCP agent plan is checked against accepted decisions. The checks are deterministic, with no LLM in the decision path.
 3. **Resolve:** conflicts go to the decision owner, who upholds the decision, grants an exception for one issue, or supersedes the decision.
-4. **Prove:** every check writes a SHA-256 hash-chained receipt that anyone can verify from the Activity tab.
+4. **Prove:** every check writes a SHA-256 hash-chained receipt, anchored outside the receipt table, that anyone can verify from the Activity tab. People see the details of work in projects they can open.
 
 Built for **Codegeist 2026**, in the *Apps for Software Teams* category.
 
@@ -22,7 +22,7 @@ Built for **Codegeist 2026**, in the *Apps for Software Teams* category.
 | Confluence macro "Decision record" | `macro` | Record, accept, supersede or retire decisions on the page where they were made; owner suggested via Teamwork Graph |
 | Global page "DecisionGraph" | `jira:globalPage` | Owner review queue (conflicts and "not relevant" reports), decision register, activity and audit verification, Setup (demo data, linked-work settings, Teamwork Graph switch) |
 | Rovo agent "Decision Keeper" | `rovo:agent` + `action` | Checks plans before acting; drafts decisions (never accepts them) |
-| MCP tools | `rovo:mcp` | `check-plan-tool`, `list-decisions`, `explain-decision` for Claude, Cursor and other external agents |
+| MCP tools | `rovo:mcp` | `check-plan-tool`, `list-decisions`, `explain-decision`, `request-exception` for Claude, Cursor and other external agents |
 
 ## Linked work (the decision graph)
 
@@ -43,13 +43,19 @@ For any decision, **Show affected work** (Confluence macro, Decisions register) 
 
 ## Agents and automations
 
-Each decision can require a person to approve conflicting work done by agents and automations ("co-pilot before autopilot"). People get the decision's normal enforcement; agents get a block. The workflow validator and the issue triggers look up who acted: Rovo agents with their own account, other apps and Jira Automation run as `app` accounts and are recorded by name on every receipt. An agent acting under a person's own account looks like that person here; the Rovo and MCP `check-plan` tools cover agents that ask first.
+Each decision can require a person to approve conflicting work done by agents and automations ("co-pilot before autopilot"). People get the decision's normal enforcement; agents get a block. The workflow validator and the issue triggers look up who acted: Rovo agents with their own account, other apps and Jira Automation run as `app` accounts and are recorded by name on every receipt. An agent acting under a person's own account looks like that person here; the Rovo and MCP `check-plan` tools cover agents that ask first. The name an MCP client gives is shown as self-reported.
+
+Rovo lists one agent per installation (Jira and Confluence). Both judge work from the same decisions, exceptions and link confirmations. The audit trail and review queue live in the Jira installation: checks made elsewhere are recorded there within five minutes, and owners are @mentioned on the issue.
 
 ## Audit evidence and independent approval
 
 Activity → Audit evidence (Jira administrators): every check, verdict and approval for a period, filterable by project, with who acted (person, agent or automation), totals, self-approvals flagged, chain verification and a CSV to copy. Built for SOC 2 CC8.1, ISO 27001 A.8.32 and DORA change-control reviews. CSV cells are protected against spreadsheet formulas.
 
-Independent approval (Setup, on by default): nobody approves an exception for a conflict they raised. If the decision owner raised it, a Jira administrator approves instead.
+Independent approval (Setup, on by default): nobody approves an exception for a conflict they raised. If the decision owner raised it, or tried the same work later, a Jira administrator approves instead.
+
+An exception covers what the owner saw: one issue, and the terms, labels or moves in the conflict. New conflicting content in that issue needs a new exception.
+
+A decision that can block work in every project is enforced only once a Jira administrator accepts it.
 
 ## Keeping decisions current
 
@@ -73,12 +79,13 @@ src/frontend/   UI Kit: issue panel, Confluence macro, global page
 ```
 
 Design choices:
-- **Runs on Atlassian.** No egress and no external servers. Data stays in Forge SQL.
+- **Runs on Atlassian.** No egress and no external servers. Receipts, conflicts and links are in Forge SQL. Decisions, exceptions, link confirmations and settings are in Jira app properties, readable only by the app, so the Jira and Confluence installations share them; each keeps a copy in its own SQL.
 - **Identity from the Forge context only.** Ownership checks can't be spoofed from the UI.
 - **Agents can draft decisions but never accept them.** A human owner always confirms.
-- **Concurrency.** Decision updates use optimistic versioning. Receipt sequence collisions retry. Supersession rolls back if the old decision changed underneath.
+- **Concurrency.** Decision updates use optimistic versioning. Receipt sequence collisions retry with random waits. Shared records are merged, so one overwritten by a simultaneous write is put back by the installation that wrote it. Supersession rolls back if the old decision changed underneath.
 - **Self-healing schema.** Migrations run on install, hourly, and on first use if a table is missing.
-- **Failure mode.** If a check can't run, transitions are allowed by default (`FAIL_MODE=open`). Set `forge variables set FAIL_MODE closed` to block instead.
+- **A verdict never depends on recording it.** If a receipt can't be written, the check is queued and recorded later; a block stays a block.
+- **Failure mode.** If the check itself can't run, transitions are allowed by default (`FAIL_MODE=open`). Set `forge variables set FAIL_MODE closed` to block instead.
 
 ## Run it
 
@@ -86,7 +93,7 @@ Prerequisites: Node 22+, Forge CLI (`npm i -g @forge/cli`), an Atlassian develop
 
 ```bash
 npm install
-npm run check            # typecheck + 117 unit tests
+npm run check            # typecheck + 151 unit tests
 npm run lint:manifest    # offline manifest schema check
 
 forge login
@@ -102,6 +109,11 @@ Then:
 3. For external agents: in Atlassian Administration → Connected apps, enable the DecisionGraph MCP tools. The endpoint is `https://mcp.atlassian.com/forge/<appId>`.
 
 ## Known limits (check on your dev site)
+
+- **Decisions are visible to everyone on the site**, including through agents, like the Confluence pages they come from. A team can block work in any project it names; only site-wide rules need an administrator.
+- **Capacity.** Jira allows an app 100 properties of 32 KB. Decisions are packed into 40 of them: roughly 800 decisions of typical size. At most 25 agent checks can wait to be recorded; after that agents are told to try again.
+- **The audit trail is tamper-evident, not tamper-proof.** Changed, reordered or missing receipts are detected, including the newest. The app itself holds both the receipts and the anchor.
+- **Text rules match words, not meaning.** Work that avoids the terms is not caught.
 
 - Agent detection relies on `accountType: app` from `/rest/api/3/user`; confirm how Rovo agent accounts and Automation appear on your site.
 

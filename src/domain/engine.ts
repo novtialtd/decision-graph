@@ -33,9 +33,31 @@ export function inTrial(d: Pick<Decision, 'trialUntil'>, now: Date): boolean {
   return d.trialUntil !== undefined && Date.parse(d.trialUntil) > now.getTime();
 }
 
-function findException(exceptions: DecisionException[], decisionId: string, issueKey: string | undefined, now: Date) {
+/** Evidence compared without its field or the time, so moving a term from summary to description changes nothing. */
+export function evidenceKeys(evidence: string[]): string[] {
+  return evidence.filter((e) => !e.startsWith('at:')).map((e) => e.replace(/" in (summary|description|proposal)$/, '"').toLowerCase());
+}
+
+/**
+ * The exception that covers a violation, if the owner's exceptions for this issue allow everything
+ * the rule found. New conflicting content needs a new exception.
+ */
+function coveringException(exceptions: DecisionException[], decisionId: string, issueKey: string | undefined, constraintId: string, evidence: string[], now: Date) {
   if (!issueKey) return undefined;
-  return exceptions.find((e) => e.decisionId === decisionId && e.issueKey === issueKey && !isExpired(e.expiresAt, now));
+  const active = exceptions.filter((e) => e.decisionId === decisionId && e.issueKey === issueKey && !isExpired(e.expiresAt, now));
+  const whole = active.find((e) => !e.covers);
+  if (whole) return whole;
+  const allowed = new Map<string, DecisionException>();
+  for (const e of active) {
+    for (const c of e.covers ?? []) if (c.constraintId === constraintId) for (const k of evidenceKeys(c.evidence)) allowed.set(k, e);
+  }
+  const needed = evidenceKeys(evidence);
+  return needed.length && needed.every((k) => allowed.has(k)) ? allowed.get(needed[0]) : undefined;
+}
+
+/** Can block work in any project: accepting one needs a Jira administrator. */
+export function isSiteWideBlock(d: Pick<Decision, 'reach' | 'sourcePageId' | 'scope' | 'enforcement' | 'agentPolicy'>): boolean {
+  return (d.enforcement === 'block' || d.agentPolicy === 'require_human') && reachOf(d) !== 'connected' && d.scope.projectKeys.length === 0;
 }
 
 export function verdictFor(violations: Violation[]): Verdict {
@@ -75,13 +97,13 @@ export function check(input: CheckInput): CheckResult {
   const shadow: Violation[] = [];
 
   for (const { decision: d, via, connection } of applicable) {
-    const exception = findException(exceptions, d.id, action.item.key, now);
     const agentStrict = AGENT_ACTORS.has(action.actorType) && d.agentPolicy === 'require_human';
     const capped = !agentStrict && via === 'connected' && !connection?.confirmed && d.enforcement === 'block';
     const enforcement = agentStrict ? 'block' : capped ? 'warn' : d.enforcement;
     for (const c of d.constraints) {
       const hit = evaluateConstraint(c, action, now);
       if (!hit) continue;
+      const exception = coveringException(exceptions, d.id, action.item.key, c.id, hit.evidence, now);
       const v: Violation = {
         decisionId: d.id,
         decisionTitle: d.title,

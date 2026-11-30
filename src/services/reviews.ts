@@ -16,7 +16,7 @@ export async function requestException(deps: Deps, conflictId: string, noteRaw: 
   if (c.status !== 'open') throw new DomainError('This conflict is already resolved.', 'CONFLICT');
   const note = str(noteRaw, 'note', { max: 2000 });
   const next = { ...c, requestNote: `${note} (requested by ${actorAccountId})` };
-  await deps.store.updateConflict(next);
+  await deps.store.updateConflict(next, 'open');
   return next;
 }
 
@@ -55,17 +55,20 @@ export async function resolveConflict(
       throw new DomainError('Only the person who raised this, or the decision owner, can withdraw it.', 'FORBIDDEN');
     }
     const conflict: Conflict = { ...c, status: 'withdrawn', resolutionNote: note || undefined, resolvedByAccountId: actorAccountId, resolvedAt: now };
-    await deps.store.updateConflict(conflict);
+    await deps.store.updateConflict(conflict, 'open');
     return { conflict };
   }
 
-  const ownerRaisedIt = c.actorAccountId !== undefined && c.actorAccountId === decision.ownerAccountId;
+  // Everyone who tried this work counts, not only the first: otherwise an owner could approve their
+  // own work whenever someone else had hit the same conflict before.
+  const raised = (id: string) => c.actorAccountId === id || (c.raisedBy ?? []).includes(id);
+  const ownerRaisedIt = raised(decision.ownerAccountId);
   const adminStandsIn =
-    input.resolution === 'grant_exception' && policy.independentApproval && ownerRaisedIt && policy.actorIsAdmin && actorAccountId !== c.actorAccountId;
+    input.resolution === 'grant_exception' && policy.independentApproval && ownerRaisedIt && policy.actorIsAdmin && !raised(actorAccountId);
   if (actorAccountId !== decision.ownerAccountId && !adminStandsIn) {
     throw new DomainError('Only the decision owner can resolve this conflict.', 'FORBIDDEN');
   }
-  if (input.resolution === 'grant_exception' && policy.independentApproval && actorAccountId === c.actorAccountId) {
+  if (input.resolution === 'grant_exception' && policy.independentApproval && raised(actorAccountId)) {
     throw new DomainError(
       'You raised this conflict, so someone else must approve the exception. Ask a Jira administrator, or switch off independent approval in Setup.',
       'FORBIDDEN',
@@ -74,7 +77,7 @@ export async function resolveConflict(
 
   if (input.resolution === 'uphold') {
     const conflict: Conflict = { ...c, status: 'upheld', resolutionNote: note || undefined, resolvedByAccountId: actorAccountId, resolvedAt: now };
-    await deps.store.updateConflict(conflict);
+    await deps.store.updateConflict(conflict, 'open');
     return { conflict };
   }
 
@@ -89,12 +92,19 @@ export async function resolveConflict(
     issueKey: c.issueKey,
     grantedByAccountId: actorAccountId,
     reason: note,
+    ...(c.covers ? { covers: c.covers } : {}),
     expiresAt: expiresAt || undefined,
     createdAt: now,
   };
-  await deps.store.insertException(exception);
+  // Resolve first: only one of two simultaneous resolutions may win, and nothing is granted if it lost.
   const conflict: Conflict = { ...c, status: 'excepted', resolutionNote: note, resolvedByAccountId: actorAccountId, resolvedAt: now };
-  await deps.store.updateConflict(conflict);
+  await deps.store.updateConflict(conflict, 'open');
+  try {
+    await deps.store.insertException(exception);
+  } catch (e) {
+    await deps.store.updateConflict(c, 'excepted'); // put it back in the queue
+    throw e;
+  }
   return { conflict, exception };
 }
 

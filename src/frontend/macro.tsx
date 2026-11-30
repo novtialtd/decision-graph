@@ -1,44 +1,16 @@
 import React, { useState } from 'react';
-import ForgeReconciler, { Button, ButtonGroup, Inline, Stack, Text, useProductContext } from '@forge/react';
+import ForgeReconciler, { Button, Inline, Stack, Text, useProductContext } from '@forge/react';
 import type { Decision } from '../domain/types';
 import { DecisionForm } from './decision-form';
-import { AffectedWork, TrialPanel } from './impact';
-import { call, DecisionSummary, ErrorBox, Loading, useResolver } from './shared';
+import { AffectedWork, OwnerActions, TrialPanel } from './impact';
+import { DecisionSummary, ErrorBox, Loading, useResolver } from './shared';
 
 interface PageData {
   me: string;
   pageId: string;
   decisions: Decision[];
   suggestedOwner: string;
-}
-
-function OwnerActions({ d, me, onChange, onSupersede }: { d: Decision; me: string; onChange: () => void; onSupersede: () => void }) {
-  const [error, setError] = useState<string>();
-  if (d.ownerAccountId !== me) return null;
-  const change = async (to: string) => {
-    const r = await call('changeStatus', { id: d.id, to });
-    if (!r.ok) setError(r.error);
-    else onChange();
-  };
-  return (
-    <Stack space="space.050">
-      <ButtonGroup>
-        {d.status === 'proposed' ? (
-          <>
-            <Button appearance="primary" onClick={() => change('accepted')}>Accept and enforce</Button>
-            <Button onClick={() => change('rejected')}>Reject</Button>
-          </>
-        ) : null}
-        {d.status === 'accepted' ? (
-          <>
-            <Button onClick={onSupersede}>Supersede</Button>
-            <Button appearance="subtle" onClick={() => change('deprecated')}>Retire</Button>
-          </>
-        ) : null}
-      </ButtonGroup>
-      {error ? <Text color="color.text.danger">{error}</Text> : null}
-    </Stack>
-  );
+  isAdmin: boolean;
 }
 
 function App() {
@@ -85,7 +57,7 @@ function App() {
       {live.map((d) => (
         <Stack key={d.id} space="space.075">
           <DecisionSummary d={d} />
-          <OwnerActions d={d} me={data.me} onChange={reload} onSupersede={() => setMode({ kind: 'supersede', d })} />
+          <OwnerActions d={d} me={data.me} isAdmin={data.isAdmin} onChange={reload} onSupersede={() => setMode({ kind: 'supersede', d })} />
           {d.status === 'accepted' && d.trialUntil && Date.parse(d.trialUntil) > Date.now() ? (
             <TrialPanel decisionId={d.id} isOwner={d.ownerAccountId === data.me} onEnforced={reload} />
           ) : null}

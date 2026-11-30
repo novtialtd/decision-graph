@@ -45,18 +45,18 @@ const NONE: ItemConnections = { connections: new Map(), stale: false, graphAt: n
  * Two queries (one per hop). If the graph is out of date, returns stale and no connections, so a
  * check can only get quieter, never stricter.
  */
-export async function connectionsForItem(deps: Deps, issueKey: string | undefined, decisions: Decision[]): Promise<ItemConnections> {
+export async function connectionsForItem(deps: Deps, issueKey: string | undefined, decisions: Decision[], linksFresh = false): Promise<ItemConnections> {
   if (!issueKey) return NONE;
   const relevant = decisions.filter((d) => d.status === 'accepted' && d.sourcePageId && reachOf(d) !== 'scope');
   if (relevant.length === 0) return NONE;
   const graphAt = await deps.store.getSetting(GRAPH_REFRESHED_KEY);
-  if (!graphIsFresh(graphAt, deps.now())) return { connections: new Map(), stale: true, graphAt };
+  if (!linksFresh && !graphIsFresh(graphAt, deps.now())) return { connections: new Map(), stale: true, graphAt };
   const policy = await graphPolicy(deps);
   const hop1 = await deps.store.listEdgesFrom([issueNode(issueKey)]);
   const hop2 = policy.maxHops > 1 ? await deps.store.listEdgesFrom(nextIssueNodes(hop1, policy)) : [];
   const pages = pagesReachable(issueKey, [...hop1, ...hop2], policy);
   const overrides = pages.size ? await deps.store.listOverrides({ issueKey }) : [];
-  return { connections: connectionsFor(relevant, pages, issueKey, overrides), stale: false, graphAt };
+  return { connections: connectionsFor(relevant, pages, issueKey, overrides), stale: false, graphAt: linksFresh ? deps.now().toISOString() : graphAt };
 }
 
 const STATES: OverrideState[] = ['confirmed', 'excluded', 'reported'];

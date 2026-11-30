@@ -3,6 +3,7 @@ import type { Decision, WorkItem } from '../domain/types';
 import { adfDoc, adfToText } from './adf';
 import { confluencePageId, issueNode, pageNode, type Edge } from '../domain/graph';
 import type { GraphSource } from '../services/graph';
+import type { OwnerNotifier } from '../services/agent-outbox';
 
 export type As = 'user' | 'app';
 const client = (as: As) => (as === 'user' ? api.asUser() : api.asApp());
@@ -97,8 +98,54 @@ export async function notifyOwnerOnIssue(issueKey: string, ownerAccountId: strin
   if (!res.ok) console.warn(`notifyOwnerOnIssue: HTTP ${res.status} for ${issueKey}`);
 }
 
-/** True when the current user is a Jira administrator. */
+/** Comment on the issue, telling the decision owner that someone asks for an exception. */
+export async function notifyRequestOnIssue(issueKey: string, ownerAccountId: string, note: string, requesterAccountId: string): Promise<void> {
+  const body = adfDoc([
+    [{ mention: ownerAccountId }, { text: ' An exception to your decision is requested for this work by ' }, { mention: requesterAccountId }, { text: `: ${note}` }],
+    [{ text: 'Review it in Apps → DecisionGraph → My review queue.' }],
+  ]);
+  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body }),
+  });
+  if (!res.ok) console.warn(`notifyRequestOnIssue: HTTP ${res.status} for ${issueKey}`);
+}
+
+export const jiraNotifier: OwnerNotifier = {
+  conflict: (c, v) => notifyOwnerOnIssue(c.issueKey!, v.ownerAccountId, v.decisionTitle, v.message),
+  request: (c, owner, note, requester) => notifyRequestOnIssue(c.issueKey!, owner, note, requester),
+};
+
+/** Which of these projects the current user can browse. Anything that cannot be confirmed counts as hidden. */
+export async function browsableProjects(keys: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  const unique = [...new Set(keys)];
+  for (let i = 0; i < unique.length; i += 50) {
+    const q = new URLSearchParams({ action: 'browse', maxResults: '50' });
+    for (const k of unique.slice(i, i + 50)) q.append('keys', k);
+    try {
+      const res = await api.asUser().requestJira(route`/rest/api/3/project/search?${q}`, { headers: { Accept: 'application/json' } });
+      if (!res.ok) continue;
+      for (const p of ((await res.json()) as { values?: { key: string }[] }).values ?? []) out.add(p.key);
+    } catch (e) {
+      console.warn(`Could not check project access: ${(e as Error).message}`);
+    }
+  }
+  return out;
+}
+
+/** True when the current user is a Jira administrator. False if that cannot be confirmed. */
 export async function isJiraAdmin(): Promise<boolean> {
+  try {
+    return await hasAdminister();
+  } catch (e) {
+    console.warn(`Could not check administrator permission: ${(e as Error).message}`);
+    return false;
+  }
+}
+
+async function hasAdminister(): Promise<boolean> {
   const res = await api.asUser().requestJira(route`/rest/api/3/mypermissions?permissions=ADMINISTER`, {
     headers: { Accept: 'application/json' },
   });

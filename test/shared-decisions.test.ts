@@ -1,33 +1,12 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { MemoryStore } from '../src/storage/memory';
-import { withSharedDecisions, DECISIONS_REV_KEY, type SharedProperties } from '../src/storage/shared-decisions';
+import { withSharedDecisions } from '../src/storage/shared-decisions';
 import type { Deps } from '../src/services/context';
 import { createDecision, changeStatus, supersedeDecision, listDecisions } from '../src/services/decisions';
 import { runCheck } from '../src/services/checks';
+import { FakeProperties } from './fake-properties';
 import { action, decision, NOW, OWNER } from './fixtures';
 
-/** In-memory stand-in for Jira app properties; values round-trip as JSON like the real API. */
-class FakeProperties implements SharedProperties {
-  data = new Map<string, string>();
-  calls = 0;
-  async listKeys() {
-    this.calls++;
-    return [...this.data.keys()];
-  }
-  async get(key: string) {
-    this.calls++;
-    const v = this.data.get(key);
-    return v === undefined ? null : JSON.parse(v);
-  }
-  async put(key: string, value: unknown) {
-    this.calls++;
-    this.data.set(key, JSON.stringify(value));
-  }
-  async remove(key: string) {
-    this.calls++;
-    this.data.delete(key);
-  }
-}
 
 const draft = {
   title: 'No direct card storage',
@@ -103,15 +82,6 @@ describe('decisions shared between installations', () => {
     const before = shared.calls;
     await listDecisions(jira);
     expect(shared.calls - before).toBe(1); // just the revision check
-  });
-
-  it('drops decisions from the cache that no longer exist in the shared copy', async () => {
-    const jira = install();
-    const d = await createDecision(jira, draft, OWNER);
-    expect(await listDecisions(jira)).toHaveLength(1);
-    shared.data.delete(`dg-decision-${d.id}`);
-    await shared.put(DECISIONS_REV_KEY, { rev: 'manual' });
-    expect(await listDecisions(jira)).toEqual([]);
   });
 
   it('trial hits recorded by the Jira check are visible to the Confluence macro', async () => {

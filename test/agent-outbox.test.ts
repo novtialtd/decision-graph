@@ -1,33 +1,15 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { MemoryStore } from '../src/storage/memory';
-import { withSharedDecisions, type SharedProperties } from '../src/storage/shared-decisions';
+import { withSharedDecisions } from '../src/storage/shared-decisions';
 import type { Deps } from '../src/services/context';
 import { createDecision } from '../src/services/decisions';
 import { runCheck } from '../src/services/checks';
 import { myReviewQueue, resolveConflict } from '../src/services/reviews';
 import { verifyChain } from '../src/domain/receipt';
 import { checkForAgent, importOutbox, requestExceptionForAgent, OUTBOX_PREFIX } from '../src/services/agent-outbox';
+import { FakeProperties } from './fake-properties';
 import { action, NOW, OWNER } from './fixtures';
 
-class FakeProperties implements SharedProperties {
-  data = new Map<string, string>();
-  /** Jira returns the stored value as a JSON string. */
-  asText = false;
-  async listKeys() {
-    return [...this.data.keys()];
-  }
-  async get(key: string) {
-    const v = this.data.get(key);
-    if (v === undefined) return null;
-    return this.asText ? v : JSON.parse(v);
-  }
-  async put(key: string, value: unknown) {
-    this.data.set(key, JSON.stringify(value));
-  }
-  async remove(key: string) {
-    this.data.delete(key);
-  }
-}
 
 let shared: FakeProperties;
 let seq: number;
@@ -82,7 +64,6 @@ describe('agent checks reach the Jira installation', () => {
     const jira = install();
     const confluence = install();
     await createDecision(jira, { title: 'No card storage', statement: 'x', ownerAccountId: OWNER, scope: { projectKeys: ['PAY'] }, constraints: [{ kind: 'forbid_terms', terms: ['card number'] }] }, OWNER);
-    shared.asText = true;
     const out = await checkForAgent(confluence, shared, agentPlan());
     await requestExceptionForAgent(confluence, shared, out.conflicts[0].id, 'One week only', 'acc-dev');
     expect(await importOutbox(jira, shared)).toBe(2);

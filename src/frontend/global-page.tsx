@@ -29,7 +29,7 @@ import type { Receipt } from '../domain/receipt';
 import type { Conflict } from '../storage/store';
 import type { HealthSummary } from '../services/audit';
 import { DecisionForm } from './decision-form';
-import { AffectedWork, TrialPanel } from './impact';
+import { AffectedWork, OwnerActions, TrialPanel } from './impact';
 import type { PathOverride } from '../domain/graph';
 import { call, DecisionSummary, ErrorBox, Loading, RequestNote, StatusLozenge, useResolver, VerdictLozenge } from './shared';
 
@@ -169,7 +169,7 @@ function ReviewQueue({ me }: { me: string }) {
   );
 }
 
-function Register({ me }: { me: string }) {
+function Register({ me, isAdmin }: { me: string; isAdmin: boolean }) {
   const { loading, data, error, reload } = useResolver<Decision[]>('listDecisions');
   const [mode, setMode] = useState<'list' | 'new'>('list');
   const [open, setOpen] = useState<string>();
@@ -199,6 +199,7 @@ function Register({ me }: { me: string }) {
       {selected ? (
         <Stack space="space.100">
           <DecisionSummary d={selected} />
+          <OwnerActions key={`o-${selected.id}`} d={selected} me={me} isAdmin={isAdmin} onChange={() => void reload()} />
           {selected.status === 'accepted' && selected.trialUntil && Date.parse(selected.trialUntil) > Date.now() ? (
             <TrialPanel key={`t-${selected.id}`} decisionId={selected.id} isOwner={selected.ownerAccountId === me} onEnforced={reload} />
           ) : null}
@@ -506,7 +507,7 @@ function Setup() {
 }
 
 function App() {
-  const who = useResolver<{ accountId: string }>('whoami');
+  const who = useResolver<{ accountId: string; isAdmin: boolean }>('whoami');
   if (who.loading) return <Loading what="DecisionGraph" />;
   if (who.error || !who.data) return <ErrorBox error={who.error ?? 'Not signed in.'} onRetry={() => void who.reload()} />;
   const me = who.data.accountId;
@@ -527,7 +528,7 @@ function App() {
         </TabPanel>
         <TabPanel>
           <Box xcss={xcss({ paddingBlock: 'space.200', width: '100%' })}>
-            <Register me={me} />
+            <Register me={me} isAdmin={who.data.isAdmin} />
           </Box>
         </TabPanel>
         <TabPanel>

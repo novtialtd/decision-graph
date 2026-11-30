@@ -166,18 +166,20 @@ export class SqlStore implements Store {
     }
   }
 
+  async upsertDecision(d: Decision): Promise<void> {
+    await sql
+      .prepare(
+        'INSERT INTO decisions (id, status, owner_account_id, source_page_id, version, updated_at, body) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+          'ON DUPLICATE KEY UPDATE status = VALUES(status), owner_account_id = VALUES(owner_account_id), source_page_id = VALUES(source_page_id), ' +
+          'version = VALUES(version), updated_at = VALUES(updated_at), body = VALUES(body)',
+      )
+      .bindParams(d.id, d.status, d.ownerAccountId, d.sourcePageId ?? null, d.version, d.updatedAt, JSON.stringify(d))
+      .execute();
+  }
+
   /** Refill the local cache from the shared copy (storage/shared-decisions.ts). */
   async replaceAllDecisions(ds: Decision[]): Promise<void> {
-    for (const d of ds) {
-      await sql
-        .prepare(
-          'INSERT INTO decisions (id, status, owner_account_id, source_page_id, version, updated_at, body) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
-            'ON DUPLICATE KEY UPDATE status = VALUES(status), owner_account_id = VALUES(owner_account_id), source_page_id = VALUES(source_page_id), ' +
-            'version = VALUES(version), updated_at = VALUES(updated_at), body = VALUES(body)',
-        )
-        .bindParams(d.id, d.status, d.ownerAccountId, d.sourcePageId ?? null, d.version, d.updatedAt, JSON.stringify(d))
-        .execute();
-    }
+    for (const d of ds) await this.upsertDecision(d);
     if (ds.length) {
       await sql.prepare(`DELETE FROM decisions WHERE id NOT IN (${placeholders(ds.length)})`).bindParams(...ds.map((d) => d.id)).execute();
     } else {
@@ -253,11 +255,16 @@ export class SqlStore implements Store {
     return parse<Conflict>(res.rows)[0] ?? null;
   }
 
-  async updateConflict(c: Conflict): Promise<void> {
-    await sql
-      .prepare('UPDATE conflicts SET status = ?, body = ? WHERE id = ?')
-      .bindParams(c.status, JSON.stringify(c), c.id)
+  async updateConflict(c: Conflict, expectedStatus: Conflict['status']): Promise<void> {
+    const res = await sql
+      .prepare<import('@forge/sql').UpdateQueryResponse>('UPDATE conflicts SET status = ?, body = ? WHERE id = ? AND status = ?')
+      .bindParams(c.status, JSON.stringify(c), c.id, expectedStatus)
       .execute();
+    if (res.rows.affectedRows > 0) return;
+    // MySQL reports 0 both for "no such row" and for "nothing changed".
+    const cur = await this.getConflict(c.id);
+    if (!cur) throw new DomainError('Conflict not found.', 'NOT_FOUND');
+    if (cur.status !== expectedStatus) throw new DomainError('This conflict is already resolved.', 'CONFLICT');
   }
 
   async getSetting(key: string): Promise<string | null> {
@@ -347,7 +354,7 @@ export class SqlStore implements Store {
       .execute();
   }
 
-  async listConflicts(f: { status?: Conflict['status']; ownerDecisionIds?: string[]; issueKey?: string; limit: number }): Promise<Conflict[]> {
+  async listConflicts(f: { status?: Conflict['status']; ownerDecisionIds?: string[]; issueKey?: string; limit: number; offset?: number }): Promise<Conflict[]> {
     if (f.ownerDecisionIds && f.ownerDecisionIds.length === 0) return [];
     const where: string[] = [];
     const params: string[] = [];
@@ -363,7 +370,7 @@ export class SqlStore implements Store {
       where.push('issue_key = ?');
       params.push(f.issueKey);
     }
-    const q = `SELECT body FROM conflicts ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT ${clampLimit(f.limit)}`;
+    const q = `SELECT body FROM conflicts ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id LIMIT ${clampLimit(f.limit)} OFFSET ${Math.max(0, Math.floor(f.offset ?? 0))}`;
     const res = await sql.prepare<BodyRow>(q).bindParams(...params).execute();
     return parse<Conflict>(res.rows);
   }

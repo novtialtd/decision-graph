@@ -2,12 +2,13 @@ import { summarise } from '../domain/engine';
 import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { ActorType, ProposedAction, WorkItem } from '../domain/types';
-import { fetchWorkItem, requiredFieldIds } from '../adapters/jira';
+import { fetchWorkItem, forgeGraphSource, jiraNotifier, requiredFieldIds } from '../adapters/jira';
+import { refreshNeighbourhood } from '../services/graph';
 import { checkForAgent, requestExceptionForAgent } from '../services/agent-outbox';
 import { jiraAppProperties } from '../adapters/app-properties';
 import { createDecision, getDecisionWithHistory } from '../services/decisions';
 import { scopeMatches } from '../domain/scope';
-import { deps, safely } from './runtime';
+import { deps, runsInJira, safely } from './runtime';
 
 /**
  * Rovo actions. The same functions back the Rovo agent and the rovo:mcp tools, so any agent
@@ -23,6 +24,7 @@ interface Payload extends Record<string, unknown> {
 }
 interface RequestContext {
   principal?: { accountId?: string };
+  installContext?: string;
   accountId?: string;
 }
 
@@ -34,6 +36,12 @@ function render<T>(r: { ok: true; data: T } | { ok: false; error: string }, ok: 
   return r.ok ? ok(r.data) : `DecisionGraph could not complete this: ${r.error}`;
 }
 
+/** The platform says whether Rovo or MCP called; an MCP client's own name is only what it claims. */
+function agentLabel(actorType: ActorType, claimed: string): string {
+  if (actorType === 'rovo_agent') return 'Rovo agent';
+  return claimed ? `${claimed} (self-reported)` : 'MCP client';
+}
+
 function checkPlan(actorType: ActorType) {
   return async (payload: Payload, ctx?: RequestContext): Promise<string> => {
     const r = await safely(async () => {
@@ -43,10 +51,24 @@ function checkPlan(actorType: ActorType) {
       if (issueKey && !ISSUE_KEY.test(issueKey)) throw new DomainError(`"${rawKey}" is not a Jira issue key.`, 'INVALID');
       const d = deps();
       let item: WorkItem;
+      let linksFresh = false;
       const decisions = await d.store.listDecisions({ statuses: ['accepted'] });
       if (issueKey) {
         // Read as the invoking user so the agent can't learn about issues the user can't see.
-        item = { ...(await fetchWorkItem(issueKey, requiredFieldIds(decisions), 'user')), proposal: plan };
+        const issue = await fetchWorkItem(issueKey, requiredFieldIds(decisions), 'user');
+        // Labels and components the plan would add count as well as those already there.
+        item = {
+          ...issue,
+          proposal: plan,
+          labels: [...new Set([...issue.labels, ...list(payload.labels)])],
+          components: [...new Set([...issue.components, ...list(payload.components)])],
+        };
+        try {
+          await refreshNeighbourhood(d, forgeGraphSource, issueKey);
+          linksFresh = true;
+        } catch (e) {
+          console.warn(`agent link refresh failed for ${issueKey}: ${(e as Error).message}`);
+        }
       } else {
         const projectKey = (str(payload.projectKey, 'projectKey', { required: false, max: 20 }) || payload.context?.jira?.projectKey || '').toUpperCase();
         if (!projectKey) throw new DomainError('Give either issueKey or projectKey so I know which decisions apply.', 'INVALID');
@@ -56,11 +78,12 @@ function checkPlan(actorType: ActorType) {
         type: 'proposal',
         actorType,
         actorAccountId: accountOf(ctx),
-        actorName: str(payload.agentName, 'agentName', { required: false, max: 100 }) || undefined,
+        actorName: agentLabel(actorType, str(payload.agentName, 'agentName', { required: false, max: 80 })),
         toStatus: str(payload.targetStatus, 'targetStatus', { required: false, max: 60 }) || undefined,
         item,
       };
-      return { ...(await checkForAgent(d, jiraAppProperties, action, decisions)), issueKey };
+      const inJira = runsInJira(ctx) ? { notify: jiraNotifier } : undefined;
+      return { ...(await checkForAgent(d, jiraAppProperties, action, { accepted: decisions, linksFresh, inJira })), issueKey };
     });
     return render(r, (o) => {
       const res = o.result;
@@ -118,10 +141,15 @@ export async function requestExceptionAction(payload: Payload, ctx?: RequestCont
   const r = await safely(async () => {
     if (!actor) throw new DomainError('Could not identify the requesting user.', 'FORBIDDEN');
     const conflictId = str(payload.conflictId, 'conflictId', { max: 64 });
-    await requestExceptionForAgent(deps(), jiraAppProperties, conflictId, payload.reason, actor);
-    return conflictId;
+    const inJira = runsInJira(ctx) ? { notify: jiraNotifier } : undefined;
+    const done = await requestExceptionForAgent(deps(), jiraAppProperties, conflictId, payload.reason, actor, inJira);
+    return { conflictId, done };
   });
-  return render(r, (id) => `Exception requested on conflict ${id}. It is in the decision owner's review queue in Jira; the plan stays blocked until they decide.`);
+  return render(r, ({ conflictId: id, done }) =>
+    done
+      ? `Exception requested on conflict ${id}. It is in the decision owner's review queue in Jira; the plan stays blocked until they decide.`
+      : `Exception request sent for conflict ${id}. It reaches the decision owner's review queue in Jira within a few minutes; the plan stays blocked until they decide.`,
+  );
 }
 
 /**

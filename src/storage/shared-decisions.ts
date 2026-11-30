@@ -1,180 +1,280 @@
 import { DomainError } from '../domain/lifecycle';
-import type { Decision } from '../domain/types';
+import type { PathOverride } from '../domain/graph';
+import type { Decision, DecisionException } from '../domain/types';
+import { byteLength, mapLimit, readShared, SharedMap, type SharedProperties } from './shared-map';
 import type { Conflict, Store } from './store';
 
-/**
- * Key-value storage that every installation of the app on a site can reach.
- * In production this is Jira app properties (see adapters/app-properties.ts).
- */
-export interface SharedProperties {
-  listKeys(): Promise<string[]>;
-  /** The stored value, or null if the key does not exist. Jira may return it as a JSON string. */
-  get(key: string): Promise<unknown>;
-  put(key: string, value: unknown): Promise<void>;
-  /** Delete a key; deleting a missing key is not an error. */
-  remove(key: string): Promise<void>;
-}
+export { safeParse, type SharedProperties } from './shared-map';
 
-/** A local store that can be refilled wholesale from the shared copy. */
+/** A local store whose decisions can be filled from the shared copy. */
 export interface DecisionCache {
   replaceAllDecisions(ds: Decision[]): Promise<void>;
+  upsertDecision(d: Decision): Promise<void>;
 }
 
-export const DECISION_PREFIX = 'dg-decision-';
+/*
+ * Property budget (Jira allows 100 per app): 40 decision buckets, 10 exception, 6 override and
+ * 6 trial buckets, 4 single keys, and at most 25 waiting agent checks (services/agent-outbox.ts).
+ */
+export const DECISION_BUCKETS = 'dg-d-';
 export const DECISIONS_REV_KEY = 'dg-decisions-rev';
-/** Local settings: which shared revision the local cache holds, and whether local rows were uploaded. */
-export const LOCAL_REV_SETTING = 'shared_decisions_rev';
-export const UPLOADED_SETTING = 'shared_decisions_uploaded';
+export const SETTINGS_KEY = 'dg-settings';
+/** One property per decision, and one per trial: the layout before buckets. Moved on first read. */
+export const LEGACY_DECISION_PREFIX = 'dg-decision-';
+export const LEGACY_TRIAL_PREFIX = 'dg-trial-';
+/** Local setting: which shared revision the local copy holds. */
+export const LOCAL_REV_SETTING = 'shared_rev_v2';
+const SETTINGS_SHARED_SETTING = 'shared_settings_uploaded';
 
-/** Jira app property values are limited to 32 KB. */
-const MAX_BYTES = 32_000;
+/** Site-wide settings, the same in every installation. */
+export const SHARED_SETTINGS = ['teamworkGraph.enabled', 'approvals.independent', 'graph.strongIssueLinks'];
 
-const keyFor = (id: string) => `${DECISION_PREFIX}${id}`;
+const MAX_DECISION_BYTES = 20_000;
 
-/** Trial-run hits per decision, so the Confluence macro can show what a trial would have flagged. */
-export const TRIAL_PREFIX = 'dg-trial-';
-const MAX_TRIAL_HITS = 40;
-const trialKey = (decisionId: string) => `${TRIAL_PREFIX}${decisionId}`;
+const isDecision = (d: unknown): d is Decision => !!d && typeof d === 'object' && typeof (d as Decision).id === 'string';
+const overrideId = (o: PathOverride) => `${o.decisionId}|${o.issueKey}`;
+
+/** Higher version wins; a tie (two writers at once) is settled the same way everywhere. */
+export function newerDecision(a: Decision, b: Decision): boolean {
+  if (a.version !== b.version) return a.version > b.version;
+  if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt;
+  return JSON.stringify(a) > JSON.stringify(b);
+}
+
+function newerOverride(a: PathOverride, b: PathOverride): boolean {
+  return a.at !== b.at ? a.at > b.at : JSON.stringify(a) > JSON.stringify(b);
+}
 
 function trialSummary(c: Conflict): Conflict {
-  const { requestNote: _r, resolutionNote: _n, ...rest } = c;
+  const { requestNote: _r, resolutionNote: _n, covers: _c, raisedBy: _b, ...rest } = c;
   return { ...rest, message: c.message.slice(0, 300), evidence: c.evidence.slice(0, 3).map((e) => e.slice(0, 200)), path: c.path?.slice(0, 4) };
 }
 
-function asConflicts(v: unknown): Conflict[] {
-  const o = typeof v === 'string' ? safeParse(v) : v;
-  const hits = o && typeof o === 'object' ? (o as { hits?: unknown }).hits : undefined;
-  return Array.isArray(hits) ? (hits as Conflict[]).filter((c) => c && typeof c.id === 'string') : [];
-}
-
-export function safeParse(s: string): unknown {
-  try {
-    return JSON.parse(s);
-  } catch {
-    return null;
-  }
-}
-
-function asDecision(v: unknown): Decision | null {
-  if (v === null || v === undefined) return null;
-  const o = typeof v === 'string' ? safeParse(v) : v;
-  return o && typeof o === 'object' && typeof (o as Decision).id === 'string' ? (o as Decision) : null;
-}
-
-async function mapLimit<T, R>(items: T[], limit: number, f: (t: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await f(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
-
 /**
- * Jira and Confluence installations of a Forge app each get their own SQL database, so a decision
- * recorded from a Confluence page would never reach the Jira checks. Decisions therefore live in
- * shared properties (one per decision), and each installation's SQL table is only a cache.
+ * Jira and Confluence installations of a Forge app each get their own SQL database. Decisions,
+ * exceptions, link confirmations and settings must be the same in both, or an agent in Confluence
+ * would judge work differently from the Jira validator. They are therefore kept in shared
+ * properties, and each installation's SQL holds a copy.
  *
- * Every write stores the decision and then a new revision token. Reads fetch the token first and
- * reload the cache when it differs, so a cache is never silently stale: a change that lands after
- * the token was read also writes a newer token, which the next read sees.
+ * Every write updates the shared copy, the writer's own copy and then a revision token. A reader
+ * whose token differs merges both copies: newer records win, and records the shared copy lacks
+ * (another writer overwrote the bucket) are written back. Nothing is ever deleted, so merging in
+ * any order gives the same result.
  *
- * Trial-run conflicts are recorded where checks run (Jira) and also published per decision, so the
- * Confluence macro can show what a trial would have flagged.
+ * If Jira cannot be reached, reads use the local copy, so enforcement keeps working.
  *
- * Single-decision reads and version checks go to the shared copy directly. The version check and
- * the write are two calls, so two owners changing the same decision at the same instant could both
- * succeed; decision changes are rare, owner-only actions, so this is accepted.
+ * Two owners changing the same decision at the same instant could both succeed; decision changes
+ * are rare, owner-only actions, so this is accepted, and every installation settles on the same one.
  */
 export function withSharedDecisions<S extends Store & DecisionCache>(local: S, shared: SharedProperties, newToken: () => string): S {
+  const decisions = new SharedMap<Decision>(shared, { prefix: DECISION_BUCKETS, buckets: 40, idOf: (d) => d.id, newer: newerDecision, whenFull: 'error' });
+  const exceptions = new SharedMap<DecisionException>(shared, { prefix: 'dg-x-', buckets: 10, idOf: (e) => e.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest' });
+  const overrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-o-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
+  const trials = new SharedMap<Conflict>(shared, { prefix: 'dg-t-', buckets: 6, idOf: (c) => c.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest' });
+
   const bumpRevision = () => shared.put(DECISIONS_REV_KEY, { rev: newToken() });
   const readRevision = async () => {
-    const v = await shared.get(DECISIONS_REV_KEY);
-    const o = typeof v === 'string' ? safeParse(v) : v;
+    const o = await readShared(shared, DECISIONS_REV_KEY);
     return o && typeof o === 'object' && typeof (o as { rev?: unknown }).rev === 'string' ? (o as { rev: string }).rev : '';
   };
 
   const write = async (d: Decision) => {
-    if (JSON.stringify(d).length > MAX_BYTES) throw new DomainError('This decision is too large to save. Shorten its rules or rationale.', 'INVALID');
-    await shared.put(keyFor(d.id), d);
+    if (byteLength(d) > MAX_DECISION_BYTES) throw new DomainError('This decision is too large to save. Shorten its rules or rationale.', 'INVALID');
+    await decisions.put(d);
+    await local.upsertDecision(d);
     await bumpRevision();
   };
 
-  /** First run of this installation: publish decisions it stored before sharing existed. */
-  const uploadLocal = async () => {
-    if (await local.getSetting(UPLOADED_SETTING)) return;
-    let uploaded = 0;
-    for (const d of await local.listDecisions()) {
-      if (asDecision(await shared.get(keyFor(d.id)))) continue;
-      await shared.put(keyFor(d.id), d);
-      uploaded += 1;
+  /** Share a record that is already saved locally. A failure is retried by the next refresh. */
+  const publish = async (what: string, put: () => Promise<void>) => {
+    try {
+      await put();
+      await bumpRevision();
+    } catch (e) {
+      console.warn(`Could not share ${what} yet: ${(e as Error).message}`);
+      await local.setSetting(LOCAL_REV_SETTING, '');
     }
-    if (uploaded) await bumpRevision();
-    await local.setSetting(UPLOADED_SETTING, new Date().toISOString());
   };
 
-  const refresh = async () => {
-    await uploadLocal();
-    const rev = await readRevision();
-    if (rev && rev === (await local.getSetting(LOCAL_REV_SETTING))) return;
-    const keys = (await shared.listKeys()).filter((k) => k.startsWith(DECISION_PREFIX));
-    const all = (await mapLimit(keys, 8, async (k) => asDecision(await shared.get(k)))).filter((d): d is Decision => d !== null);
-    await local.replaceAllDecisions(all);
+  const readSettings = async (): Promise<Record<string, string>> => {
+    const v = await readShared(shared, SETTINGS_KEY);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, string>) : {};
+  };
+
+  /** First run: publish settings an installation stored before they were shared. */
+  const uploadSettings = async () => {
+    if (await local.getSetting(SETTINGS_SHARED_SETTING)) return;
+    const cur = await readSettings();
+    const mine: Record<string, string> = {};
+    for (const k of SHARED_SETTINGS) {
+      const v = await local.getSetting(k);
+      if (v !== null && cur[k] === undefined) mine[k] = v;
+    }
+    if (Object.keys(mine).length) await shared.put(SETTINGS_KEY, { ...cur, ...mine });
+    await local.setSetting(SETTINGS_SHARED_SETTING, 'yes');
+  };
+
+  const sync = async (rev: string) => {
+    await uploadSettings();
+    const keys = await shared.listKeys();
+
+    // Layout before buckets: copy every record locally first, so nothing is lost if this stops half way.
+    const legacyKeys = keys.filter((k) => k.startsWith(LEGACY_DECISION_PREFIX));
+    const legacyTrials = keys.filter((k) => k.startsWith(LEGACY_TRIAL_PREFIX));
+    const legacy = (await mapLimit(legacyKeys, 8, (k) => readShared(shared, k))).filter(isDecision);
+    for (const d of legacy) {
+      const mine = await local.getDecision(d.id);
+      if (!mine || newerDecision(d, mine)) await local.upsertDecision(d);
+    }
+    // Trial hits are kept by Jira's own database; freeing these keys makes room for buckets.
+    await mapLimit(legacyTrials, 8, (k) => shared.remove(k));
+    // A nearly full old layout leaves no room to create buckets. Free just enough; this installation
+    // has every record and puts it back below, or on its next read if this stops half way.
+    const room = 100 - (keys.length - legacyTrials.length);
+    if (legacyKeys.length) await mapLimit(legacyKeys.slice(0, Math.max(0, 75 - room)), 8, (k) => shared.remove(k));
+
+    let pushed = 0;
+    const merged = await decisions.readAll(keys);
+    for (const d of await local.listDecisions()) {
+      const s = merged.get(d.id);
+      if (s && !newerDecision(d, s)) continue;
+      await decisions.put(d);
+      merged.set(d.id, d);
+      pushed += 1;
+    }
+    await local.replaceAllDecisions([...merged.values()]);
+    await mapLimit(legacyKeys, 8, (k) => shared.remove(k));
+
+    const sharedExc = await exceptions.readAll(keys);
+    const localExc = new Map((await local.listExceptions({})).map((e) => [e.id, e]));
+    for (const [id, e] of sharedExc) {
+      if (localExc.has(id)) continue;
+      // Another request may be syncing too; the row is the same either way.
+      await local.insertException(e).catch(async (err: unknown) => {
+        if (!(await local.listExceptions({ issueKey: e.issueKey })).some((x) => x.id === id)) throw err;
+      });
+    }
+    // A full bucket drops its oldest entries, so only the newest are put back.
+    const newest = [...localExc.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 100);
+    for (const e of newest) {
+      if (sharedExc.has(e.id)) continue;
+      await exceptions.put(e);
+      pushed += 1;
+    }
+
+    const sharedOv = await overrides.readAll(keys);
+    const localOv = new Map((await local.listOverrides({})).map((o) => [overrideId(o), o]));
+    for (const [id, o] of sharedOv) {
+      const mine = localOv.get(id);
+      if (!mine || newerOverride(o, mine)) await local.putOverride(o);
+    }
+    for (const [id, o] of localOv) {
+      const s = sharedOv.get(id);
+      if (s && !newerOverride(o, s)) continue;
+      await overrides.put(o);
+      pushed += 1;
+    }
+
+    if (pushed) await bumpRevision();
+    // Keep the revision read before the copy: a change that landed meanwhile has a newer one.
     await local.setSetting(LOCAL_REV_SETTING, rev);
   };
 
-  /** Best effort: a failed publish must never fail the check that recorded the hit. */
-  const publishTrialHit = async (c: Conflict) => {
-    try {
-      const cur = asConflicts(await shared.get(trialKey(c.decisionId)));
-      const hits = [trialSummary(c), ...cur.filter((x) => x.id !== c.id)].slice(0, MAX_TRIAL_HITS);
-      await shared.put(trialKey(c.decisionId), { hits });
-    } catch (e) {
-      console.warn(`Could not publish trial hit for ${c.decisionId}: ${(e as Error).message}`);
-    }
+  let inFlight: Promise<void> | null = null;
+  const refresh = (): Promise<void> => {
+    inFlight ??= (async () => {
+      const mine = await local.getSetting(LOCAL_REV_SETTING);
+      try {
+        // 'none' marks a completed first sync of a site that has no decisions yet.
+        const rev = (await readRevision()) || 'none';
+        if (mine !== rev) await sync(rev);
+      } catch (e) {
+        if (mine === null) throw e; // never synced: the local copy cannot be trusted
+        console.warn(`Using this installation's copy of the decisions: ${(e as Error).message}`);
+      }
+    })().finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
   };
 
-  const overrides: Partial<Store> = {
+  const getDecision = async (id: string): Promise<Decision | null> => {
+    await refresh();
+    const [mine, theirs] = await Promise.all([local.getDecision(id), decisions.get(id)]);
+    if (mine && theirs) return newerDecision(theirs, mine) ? theirs : mine;
+    return theirs ?? mine;
+  };
+
+  const replaced: Partial<Store> = {
     async listDecisions(filter) {
       await refresh();
       return local.listDecisions(filter);
     },
-    async getDecision(id) {
-      return asDecision(await shared.get(keyFor(id)));
-    },
+    getDecision,
     async insertDecision(d) {
-      if (asDecision(await shared.get(keyFor(d.id)))) throw new DomainError('Decision already exists.', 'CONFLICT');
+      if (await getDecision(d.id)) throw new DomainError('Decision already exists.', 'CONFLICT');
       await write(d);
+    },
+    async updateDecision(d, expectedVersion) {
+      const cur = await getDecision(d.id);
+      if (!cur) throw new DomainError('Decision not found.', 'NOT_FOUND');
+      if (cur.version !== expectedVersion) throw new DomainError('Decision was changed by someone else. Reload and try again.', 'CONFLICT');
+      await write(d);
+    },
+    async listExceptions(f) {
+      await refresh();
+      return local.listExceptions(f);
+    },
+    async insertException(e) {
+      await local.insertException(e);
+      await publish('an exception', () => exceptions.put(e));
+    },
+    async listOverrides(f) {
+      await refresh();
+      return local.listOverrides(f);
+    },
+    async putOverride(o) {
+      await local.putOverride(o);
+      await publish('a link decision', () => overrides.put(o));
     },
     async insertConflict(c) {
       await local.insertConflict(c);
-      if (c.status === 'shadow') await publishTrialHit(c);
+      if (c.status !== 'shadow') return;
+      try {
+        await trials.put(trialSummary(c));
+      } catch (e) {
+        // Best effort: a failed publish must never fail the check that recorded the hit.
+        console.warn(`Could not publish trial hit for ${c.decisionId}: ${(e as Error).message}`);
+      }
     },
     async listConflicts(f) {
       const localHits = await local.listConflicts(f);
       // Trial hits are recorded by the Jira installation; other installations read the shared copy.
       if (f.status !== 'shadow' || f.ownerDecisionIds?.length !== 1) return localHits;
-      const sharedHits = asConflicts(await shared.get(trialKey(f.ownerDecisionIds[0])));
+      const [decisionId] = f.ownerDecisionIds;
       const seen = new Set(localHits.map((c) => c.id));
-      return [...localHits, ...sharedHits.filter((c) => !seen.has(c.id))]
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, f.limit);
+      const theirs = [...(await trials.readAll()).values()].filter((c) => c.decisionId === decisionId && !seen.has(c.id));
+      return [...localHits, ...theirs].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, f.limit);
     },
-    async updateDecision(d, expectedVersion) {
-      const cur = asDecision(await shared.get(keyFor(d.id)));
-      if (!cur) throw new DomainError('Decision not found.', 'NOT_FOUND');
-      if (cur.version !== expectedVersion) throw new DomainError('Decision was changed by someone else. Reload and try again.', 'CONFLICT');
-      await write(d);
+    async getSetting(key) {
+      if (!SHARED_SETTINGS.includes(key)) return local.getSetting(key);
+      try {
+        const v = (await readSettings())[key];
+        if (v !== undefined) return v;
+      } catch (e) {
+        console.warn(`Using this installation's copy of ${key}: ${(e as Error).message}`);
+      }
+      return local.getSetting(key);
+    },
+    async setSetting(key, value) {
+      if (SHARED_SETTINGS.includes(key)) await shared.put(SETTINGS_KEY, { ...(await readSettings()), [key]: value });
+      await local.setSetting(key, value);
     },
   };
 
   return new Proxy(local, {
     get(target, prop, receiver) {
-      if (typeof prop === 'string' && prop in overrides) return overrides[prop as keyof Store];
+      if (typeof prop === 'string' && prop in replaced) return replaced[prop as keyof Store];
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     },

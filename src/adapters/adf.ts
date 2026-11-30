@@ -3,7 +3,7 @@ type AdfNode = { type?: string; text?: string; content?: AdfNode[]; attrs?: Reco
 
 const BLOCKS = new Set(['paragraph', 'heading', 'listItem', 'blockquote', 'codeBlock', 'tableRow', 'panel', 'rule']);
 
-export function adfToText(doc: unknown, maxLength = 20000): string {
+export function adfToText(doc: unknown, maxLength = 40000): string {
   if (typeof doc === 'string') return doc.slice(0, maxLength);
   const out: string[] = [];
   let length = 0;

@@ -18,7 +18,7 @@ Site: `othnielobasi.atlassian.net` (Jira, Confluence, Rovo; Standard). App: Deci
 
 ## Demo site test log, 26 Nov 2026
 
-Site: `one-atlas-ormi.atlassian.net` (Codegeist `forge site provision`, Rovo Enterprise, seeded data). Installed in Jira and Confluence. Rovo lists two agents, "Decision Keeper (Jira)" and "Decision Keeper (Confluence)", one per installation; use the Jira one.
+Site: `one-atlas-ormi.atlassian.net` (Codegeist `forge site provision`, Rovo Enterprise, seeded data). Installed in Jira and Confluence. Rovo lists two agents, "Decision Keeper (Jira)" and "Decision Keeper (Confluence)", one per installation; for the video use the Jira one, which records at once.
 
 | # | Step | How | Result |
 |---|---|---|---|

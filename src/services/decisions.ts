@@ -1,3 +1,4 @@
+import { isSiteWideBlock } from '../domain/engine';
 import { DomainError, history, supersede, transition, dueForReview, startTrial, endTrial } from '../domain/lifecycle';
 import { parseDecisionDraft, type DecisionDraft } from '../domain/validate';
 import type { Decision, DecisionStatus } from '../domain/types';
@@ -19,26 +20,37 @@ async function load(deps: Deps, id: string): Promise<Decision> {
 
 /**
  * Anyone can propose a decision. If the proposer is also the named owner,
- * it is accepted immediately; otherwise the owner must accept it.
+ * it is accepted immediately; otherwise the owner must accept it. A decision that can block work
+ * in every project waits for a Jira administrator instead.
  */
-export async function createDecision(deps: Deps, raw: unknown, actorAccountId: string): Promise<Decision> {
+export async function createDecision(deps: Deps, raw: unknown, actorAccountId: string, actorIsAdmin = false): Promise<Decision> {
   const draft = parseDecisionDraft(raw, deps.newId);
-  const d = fromDraft(draft, deps, draft.ownerAccountId === actorAccountId ? 'accepted' : 'proposed');
+  const own = draft.ownerAccountId === actorAccountId;
+  const d = fromDraft(draft, deps, own && (actorIsAdmin || !isSiteWideBlock(draft)) ? 'accepted' : 'proposed');
   await deps.store.insertDecision(d);
   return d;
 }
 
-export async function changeStatus(deps: Deps, id: string, to: 'accepted' | 'rejected' | 'deprecated', actorAccountId: string): Promise<Decision> {
+export async function changeStatus(deps: Deps, id: string, to: 'accepted' | 'rejected' | 'deprecated', actorAccountId: string, actorIsAdmin = false): Promise<Decision> {
   const cur = await load(deps, id);
-  const next = transition(cur, to, actorAccountId, deps.now());
+  let by = actorAccountId;
+  if (isSiteWideBlock(cur)) {
+    if (to === 'accepted' && !actorIsAdmin) throw new DomainError(SITE_WIDE, 'FORBIDDEN');
+    // An administrator can also turn one away, or retire one that is getting in everyone's way.
+    if (actorIsAdmin) by = cur.ownerAccountId;
+  }
+  const next = transition(cur, to, by, deps.now());
   await deps.store.updateDecision(next, cur.version);
   return next;
 }
 
+export const SITE_WIDE = 'A decision that can block work in every project needs a Jira administrator to accept it. Ask one, or name the Jira projects it covers.';
+
 /** Replace an accepted decision with a new one. Only the current owner can do this. */
-export async function supersedeDecision(deps: Deps, oldId: string, raw: unknown, actorAccountId: string): Promise<{ old: Decision; replacement: Decision }> {
+export async function supersedeDecision(deps: Deps, oldId: string, raw: unknown, actorAccountId: string, actorIsAdmin = false): Promise<{ old: Decision; replacement: Decision }> {
   const old = await load(deps, oldId);
   const draft = parseDecisionDraft(raw, deps.newId);
+  if (!actorIsAdmin && isSiteWideBlock(draft)) throw new DomainError(SITE_WIDE, 'FORBIDDEN');
   const res = supersede(old, fromDraft(draft, deps, 'proposed'), actorAccountId, deps.now());
   // Forge SQL has no multi-statement transactions, so: insert the replacement, then retire the old
   // decision. If retiring fails (someone else changed it), mark the replacement rejected so only

@@ -1,19 +1,19 @@
 import { Queue } from '@forge/events';
 import { summarise } from '../domain/engine';
-import type { ProposedAction } from '../domain/types';
-import { fetchWorkItem, normaliseModifiedFields, notifyOwnerOnIssue, requiredFieldIds, statusName, forgeGraphSource, accountInfo, classifyActor } from '../adapters/jira';
+import type { CheckResult, ProposedAction } from '../domain/types';
+import { fetchWorkItem, normaliseModifiedFields, requiredFieldIds, statusName, forgeGraphSource, jiraNotifier, accountInfo, classifyActor } from '../adapters/jira';
 import { refreshIssue, sweep } from '../services/graph';
-import { runCheck, type CheckOutcome } from '../services/checks';
-import { deps, failClosed } from './runtime';
+import { evaluate } from '../services/checks';
+import { notifyCreated, recordOrQueue } from '../services/agent-outbox';
+import { jiraAppProperties } from '../adapters/app-properties';
+import { deps, failClosed, installContextOf, syncAgentChecks } from './runtime';
 
 const WATCHED_FIELDS = new Set(['summary', 'description', 'labels', 'Component', 'components']);
 
-async function notifyNewConflicts(outcome: CheckOutcome): Promise<void> {
-  const fresh = outcome.conflicts.filter((c) => c.receiptId === outcome.receipt.id && c.issueKey && c.status === 'open');
-  for (const c of fresh) {
-    const v = outcome.result.violations.find((x) => x.decisionId === c.decisionId);
-    if (v && c.issueKey) await notifyOwnerOnIssue(c.issueKey, v.ownerAccountId, v.decisionTitle, v.message);
-  }
+/** Record a decided check and tell owners. Never throws, so it cannot change the verdict. */
+async function record(action: ProposedAction, result: CheckResult, graphAt: string | null): Promise<void> {
+  const outcome = await recordOrQueue(deps(), jiraAppProperties, action, result, graphAt);
+  if (outcome) await notifyCreated(outcome, jiraNotifier);
 }
 
 interface ValidatorArgs {
@@ -27,6 +27,8 @@ interface ValidatorArgs {
  * Runs on every transition it is attached to, so it fetches only the fields the decisions need.
  */
 export async function validateTransition(args: ValidatorArgs, context?: { accountId?: string }): Promise<{ result: boolean; errorMessage?: string }> {
+  let action: ProposedAction;
+  let checked: { result: CheckResult; graphAt: string | null };
   try {
     const d = deps();
     const decisions = await d.store.listDecisions({ statuses: ['accepted'] });
@@ -34,17 +36,17 @@ export async function validateTransition(args: ValidatorArgs, context?: { accoun
     const toStatus = await statusName(args.transition.to.id);
     const item = await fetchWorkItem(args.issue.key, requiredFieldIds(decisions), 'app', normaliseModifiedFields(args.modifiedFields));
     const who = classifyActor(await accountInfo(context?.accountId));
-    const action: ProposedAction = { type: 'transition', ...who, actorAccountId: context?.accountId, toStatus, item };
-    const outcome = await runCheck(d, action, { decisions });
-    if (outcome.receipt) await notifyNewConflicts(outcome as CheckOutcome);
-    if (outcome.result.verdict === 'block') return { result: false, errorMessage: summarise(outcome.result).slice(0, 900) };
-    return { result: true };
+    action = { type: 'transition', ...who, actorAccountId: context?.accountId, toStatus, item };
+    checked = await evaluate(d, action, decisions);
   } catch (e) {
     console.error('validateTransition failed', e);
     return failClosed()
       ? { result: false, errorMessage: 'DecisionGraph could not check this transition. Try again or contact your admin.' }
       : { result: true };
   }
+  // The verdict is settled: nothing below may turn a block into an allow.
+  await record(action, checked.result, checked.graphAt);
+  return checked.result.verdict === 'block' ? { result: false, errorMessage: summarise(checked.result).slice(0, 900) } : { result: true };
 }
 
 interface IssueEvent {
@@ -76,8 +78,9 @@ export async function onIssueEvent(event: IssueEvent): Promise<void> {
     if (decisions.length === 0) return;
     const item = await fetchWorkItem(event.issue.key, requiredFieldIds(decisions), 'app');
     const who = classifyActor(await accountInfo(event.atlassianId));
-    const outcome = await runCheck(d, { type: isCreate ? 'create' : 'update', ...who, actorAccountId: event.atlassianId, item }, { decisions });
-    if (outcome.receipt && outcome.result.verdict !== 'allow') await notifyNewConflicts(outcome as CheckOutcome);
+    const action: ProposedAction = { type: isCreate ? 'create' : 'update', ...who, actorAccountId: event.atlassianId, item };
+    const { result, graphAt } = await evaluate(d, action, decisions);
+    await record(action, result, graphAt);
   } catch (e) {
     console.error(`onIssueEvent failed for ${event.issue?.key}`, e);
   }
@@ -101,6 +104,12 @@ export async function onIssueLinkEvent(event: IssueLinkEvent): Promise<void> {
       console.warn(`graph refresh failed for issue id ${id}: ${(e as Error).message}`);
     }
   }
+}
+
+/** Every five minutes: record what agents checked elsewhere, so owners hear about it without opening the app. */
+export async function agentSync(event?: { context?: { installContext?: string } }, context?: { installContext?: string }): Promise<void> {
+  if (!installContextOf(context, event?.context)) console.warn('agentSync: Forge did not say which installation this is; skipped');
+  await syncAgentChecks(context, event?.context);
 }
 
 const SWEEP_QUEUE = 'graph-sweep-queue';
