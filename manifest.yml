@@ -345,7 +345,7 @@ permissions:
     - write:jira-work
     - read:jira-user
     - read:confluence-content.summary
-    # Teamwork Graph (EAP). Confirm names with `forge lint` on your CLI version.
+    # Teamwork Graph (Preview). Installing needs an organization admin.
     - read:graph:user:atlassian
     - read:graph:team:atlassian
     - read:graph:page:confluence
@@ -356,3 +356,13 @@ app:
     name: nodejs22.x
   licensing:
     enabled: false
+  # Required from 5 Jan 2027 for rovo:mcp. No published Forge CLI accepts it yet (checked 30 Nov 2026:
+  # CLI 16.0.0, @forge/manifest 13.10.0-next.3). Uncomment once one does.
+  # rovo:
+  #   tag: decision
+  #   description: Checks plans and Jira work against the team's accepted decisions before anyone acts
+  #   keywords:
+  #     - team-decisions
+  #     - plan-check
+  #     - policy
+  #     - exceptions

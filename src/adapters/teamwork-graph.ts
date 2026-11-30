@@ -1,7 +1,7 @@
 import api from '@forge/api';
 
 /**
- * Teamwork Graph enrichment (EAP). Used only to add context: which teams the decision owner
+ * Teamwork Graph enrichment (Forge Preview). Used only to add context: which teams the decision owner
  * belongs to, and who owns the source page. Every call is optional: if the API is unavailable,
  * not allowlisted, rate-limited or the scopes are missing, we return empty results and the
  * product keeps working on Jira and Confluence data alone.
