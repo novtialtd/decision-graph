@@ -31,7 +31,7 @@ import type { HealthSummary } from '../services/audit';
 import { DecisionForm } from './decision-form';
 import { AffectedWork, OwnerActions, TrialPanel } from './impact';
 import type { PathOverride } from '../domain/graph';
-import { call, DecisionSummary, ErrorBox, Loading, RequestNote, StatusLozenge, useResolver, VerdictLozenge } from './shared';
+import { actionLabel, actorLabel, ActorLine, call, DecisionSummary, ErrorBox, Loading, LOCALE, RequestNote, StatusLozenge, useResolver, VerdictLozenge } from './shared';
 
 const tile = xcss({ padding: 'space.150', backgroundColor: 'color.background.neutral', borderRadius: 'radius.medium' });
 
@@ -144,8 +144,7 @@ function ReviewQueue({ me }: { me: string }) {
           <Stack space="space.075">
             <Text>{c.message}</Text>
             <Inline space="space.100" alignBlock="center" shouldWrap>
-              <Text size="small">From {c.actorName ?? c.actorType.replace('_', ' ')}</Text>
-              {c.actorAccountId ? <User accountId={c.actorAccountId} /> : null}
+              <ActorLine prefix="From" type={c.actorType} name={c.actorName} accountId={c.actorAccountId} />
               <Text size="small">{new Date(c.createdAt).toLocaleString()}</Text>
             </Inline>
             {c.requestNote ? <RequestNote label="Request" note={c.requestNote} /> : null}
@@ -280,8 +279,8 @@ function Activity() {
           cells: [
             { key: 'seq', content: <Text>{String(r.sequence)}</Text> },
             { key: 'v', content: <VerdictLozenge verdict={r.verdict} /> },
-            { key: 'a', content: <Text>{r.actorName ?? r.actorType.replace('_', ' ')}</Text> },
-            { key: 't', content: <Text>{r.actionType}{r.toStatus ? ` → ${r.toStatus}` : ''}</Text> },
+            { key: 'a', content: r.actorType === 'human' && r.actorAccountId ? <User accountId={r.actorAccountId} /> : <Text>{actorLabel(r.actorType, r.actorName)}</Text> },
+            { key: 't', content: <Text>{actionLabel(r.actionType)}{r.toStatus ? ` → ${r.toStatus}` : ''}</Text> },
             { key: 'w', content: <Text>{r.issueKey ?? r.projectKey}</Text> },
             { key: 'c', content: <Text>{new Date(r.createdAt).toLocaleString()}</Text> },
           ],
@@ -320,15 +319,15 @@ function Evidence() {
       <Inline space="space.150" alignBlock="end" shouldWrap>
         <Stack space="space.050">
           <Label labelFor="dg-ev-from">From</Label>
-          <DatePicker id="dg-ev-from" value={from} onChange={(v: string) => setFrom(v)} />
+          <DatePicker id="dg-ev-from" locale={LOCALE} value={from} onChange={(v: string) => setFrom(v)} />
         </Stack>
         <Stack space="space.050">
           <Label labelFor="dg-ev-to">To</Label>
-          <DatePicker id="dg-ev-to" value={to} onChange={(v: string) => setTo(v)} />
+          <DatePicker id="dg-ev-to" locale={LOCALE} value={to} onChange={(v: string) => setTo(v)} />
         </Stack>
         <Stack space="space.050">
           <Label labelFor="dg-ev-project">Project (optional)</Label>
-          <Textfield id="dg-ev-project" placeholder="PAY" value={projectKey} onChange={(e) => setProjectKey(e.target.value)} />
+          <Textfield id="dg-ev-project" placeholder="All projects" value={projectKey} onChange={(e) => setProjectKey(e.target.value)} />
         </Stack>
         <Button appearance="primary" isDisabled={busy || !from || !to} onClick={run}>
           {busy ? 'Building…' : 'Build evidence'}

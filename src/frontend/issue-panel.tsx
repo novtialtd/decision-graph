@@ -16,7 +16,7 @@ import type { CheckResult, Decision, DecisionException, Violation } from '../dom
 import type { PathOverride } from '../domain/graph';
 import type { Conflict } from '../storage/store';
 import type { TeamRef } from '../adapters/teamwork-graph';
-import { call, DecisionSummary, ErrorBox, Loading, RequestNote, useResolver, VerdictLozenge } from './shared';
+import { ActorLine, call, DecisionSummary, ErrorBox, Loading, RequestNote, useResolver, VerdictLozenge } from './shared';
 
 interface PanelData {
   me: string;
@@ -93,8 +93,7 @@ function ConflictCard({ c, d, me, onChange }: { c: Conflict; d?: Decision; me: s
         <Text>{c.message}</Text>
         <Inline space="space.100" alignBlock="center" shouldWrap>
           <Lozenge>{c.status}</Lozenge>
-          <Text size="small">Raised by {c.actorName ?? c.actorType.replace('_', ' ')}</Text>
-          {c.actorAccountId ? <User accountId={c.actorAccountId} /> : null}
+          <ActorLine prefix="Raised by" type={c.actorType} name={c.actorName} accountId={c.actorAccountId} />
         </Inline>
         {c.requestNote ? <RequestNote label="Exception request" note={c.requestNote} /> : null}
         {c.resolutionNote ? <Text size="small">Owner note: {c.resolutionNote}</Text> : null}

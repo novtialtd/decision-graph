@@ -335,6 +335,16 @@ describe('#8 an exception covers what the owner saw', () => {
     expect(conflicts[0].message).toMatch(/card number.*plaintext password/);
   });
 
+  it('a later attempt adds only what is new to the message (MOBL-61)', async () => {
+    const jira = install();
+    await createDecision(jira, draft, OWNER);
+    await runCheck(jira, action({}, { key: 'PAY-9', summary: 'Store card numbers' }));
+    const { conflicts } = await runCheck(jira, action({}, { key: 'PAY-9', summary: 'Store card numbers', description: 'and plaintext passwords' }));
+    const m = conflicts[0].message;
+    expect(m.match(/card number/g)).toHaveLength(1);
+    expect(m).toContain('Later also mentions: "plaintext password" in description.');
+  });
+
   it('a restricted move stays allowed later in the same freeze window', async () => {
     const jira = install();
     await createDecision(jira, { ...draft, constraints: [{ kind: 'restrict_transition', toStatuses: ['Done'], window: { days: [5], fromHour: 12, toHour: 23, timezone: 'Europe/London' } }] }, OWNER);

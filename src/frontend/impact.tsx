@@ -3,7 +3,7 @@ import { Button, ButtonGroup, DynamicTable, Inline, Link, Lozenge, SectionMessag
 import type { ImpactResult } from '../services/impact';
 import type { Decision } from '../domain/types';
 import { isSiteWideBlock } from '../domain/engine';
-import { call } from './shared';
+import { actorLabel, call } from './shared';
 
 export type { ImpactResult };
 
@@ -146,7 +146,7 @@ export function TrialPanel({ decisionId, isOwner, onEnforced }: { decisionId: st
             cells: [
               { key: 'k', content: h.issueKey ? <Link href={`/browse/${h.issueKey}`} openNewTab>{h.issueKey}</Link> : <Text>Agent plan in {h.projectKey}</Text> },
               { key: 'm', content: <Text size="small">{h.message}</Text> },
-              { key: 'a', content: <Text size="small">{h.actorName ?? h.actorType.replace('_', ' ')}</Text> },
+              { key: 'a', content: <Text size="small">{actorLabel(h.actorType, h.actorName)}</Text> },
               { key: 'w', content: <Text size="small">{h.createdAt.slice(0, 10)}</Text> },
             ],
           }))}

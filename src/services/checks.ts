@@ -65,6 +65,25 @@ const coversOf = (vs: Violation[]): Covered[] => vs.map((v) => ({ constraintId: 
  * The same conflicting work was tried again: remember who tried, and show the owner anything new
  * it now contains, so an exception never covers something the owner has not seen.
  */
+/** What a later attempt added to a conflict, without repeating what the owner was already told. */
+export function addedMessage(v: Violation, known: Set<string>): string {
+  const added = v.evidence.filter((e) => {
+    const k = evidenceKeys([e])[0];
+    return k !== undefined && !known.has(`${v.constraintId}|${k}`);
+  });
+  const plain = (prefix: string) => added.map((e) => e.replace(prefix, '')).join(', ');
+  switch (v.constraintKind) {
+    case 'forbid_terms':
+      return `Later also mentions: ${added.join(', ')}.`;
+    case 'forbid_labels':
+      return `Later also carries label(s): ${plain('label:')}.`;
+    case 'forbid_components':
+      return `Later also in component(s): ${plain('component:')}.`;
+    default:
+      return v.message;
+  }
+}
+
 async function addAttempt(deps: Deps, c: Conflict, action: ProposedAction, vs: Violation[]): Promise<Conflict> {
   const who = action.actorAccountId;
   const others = who && who !== c.actorAccountId && !c.raisedBy?.includes(who) ? [...(c.raisedBy ?? []), who].slice(-50) : c.raisedBy;
@@ -79,7 +98,7 @@ async function addAttempt(deps: Deps, c: Conflict, action: ProposedAction, vs: V
       ? {
           covers: [...c.covers!, ...coversOf(fresh)],
           evidence: [...new Set([...c.evidence, ...fresh.flatMap((v) => v.evidence)])],
-          message: [c.message, ...fresh.map((v) => v.message)].join(' ').slice(0, 4000),
+          message: [c.message, ...fresh.map((v) => addedMessage(v, known))].join(' ').slice(0, 4000),
         }
       : {}),
   };

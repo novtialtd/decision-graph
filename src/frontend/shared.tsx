@@ -152,13 +152,42 @@ export function DecisionSummary({ d }: { d: Decision }) {
 export function RequestNote({ label, note }: { label: string; note: string }) {
   const m = /^([\s\S]*) \(requested by ([^\s()]+)\)$/.exec(note);
   return (
-    <Inline space="space.100" alignBlock="center" shouldWrap>
+    <Stack space="space.050">
       <Text size="small">
         {label}: {m ? m[1] : note}
       </Text>
-      {m ? <Text size="small">Requested by</Text> : null}
-      {m ? <User accountId={m[2]} /> : null}
-    </Inline>
+      {m ? (
+        <Inline space="space.100" alignBlock="center">
+          <Text size="small">Requested by</Text>
+          <User accountId={m[2]} />
+        </Inline>
+      ) : null}
+    </Stack>
+  );
+}
+
+/** The viewer's locale, so date pickers read the same way as the dates shown in tables. */
+export const LOCALE = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().locale;
+  } catch {
+    return 'en-US';
+  }
+})();
+
+const ACTOR: Record<string, string> = { human: 'Person', rovo_agent: 'Rovo agent', mcp_client: 'MCP client', automation: 'Automation', system: 'DecisionGraph' };
+const ACTION: Record<string, string> = { create: 'Create', update: 'Edit', transition: 'Move', proposal: 'Plan check' };
+export const actorLabel = (type: string, name?: string) => name || ACTOR[type] || type.replace(/_/g, ' ');
+export const actionLabel = (type: string) => ACTION[type] ?? type;
+
+/** "From Othniel Obasi" for a person; "From Rovo agent for Othniel Obasi" for an agent acting for someone. */
+export function ActorLine({ prefix, type, name, accountId }: { prefix: string; type: string; name?: string; accountId?: string }) {
+  const lead = type === 'human' ? prefix : `${prefix} ${actorLabel(type, name)}${accountId ? ' for' : ''}`;
+  return (
+    <>
+      <Text size="small">{lead}</Text>
+      {accountId ? <User accountId={accountId} /> : null}
+    </>
   );
 }
 

@@ -20,7 +20,7 @@ import {
 } from '@forge/react';
 import type { ConstraintKind, Decision } from '../domain/types';
 import { describeConstraint } from '../domain/describe';
-import { call, commaList } from './shared';
+import { call, commaList, LOCALE } from './shared';
 import { ImpactList, type ImpactResult } from './impact';
 
 /**
@@ -234,7 +234,7 @@ export function DecisionForm(props: DecisionFormProps) {
       <Inline space="space.200" shouldWrap>
         <Stack space="space.050">
           <Label labelFor="dg-review">Review by</Label>
-          <DatePicker id="dg-review" value={reviewBy} placeholder="No review date" onChange={(v: string) => setReviewBy(v)} />
+          <DatePicker id="dg-review" locale={LOCALE} value={reviewBy} placeholder="No review date" onChange={(v: string) => setReviewBy(v)} />
         </Stack>
         <Stack space="space.050">
           <Label labelFor="dg-revisit">Revisit if</Label>
