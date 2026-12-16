@@ -1,7 +1,7 @@
 import api, { route } from '@forge/api';
 import type { Decision, WorkItem } from '../domain/types';
 import { adfDoc, adfToText } from './adf';
-import { confluencePageId, issueNode, pageNode, type Edge } from '../domain/graph';
+import { confluencePageId, issueNode, pageNode, pathIssueKeys, redactPath, type Edge } from '../domain/graph';
 import type { GraphSource } from '../services/graph';
 import type { OwnerNotifier } from '../services/agent-outbox';
 
@@ -39,7 +39,8 @@ interface RawIssue {
 export function toWorkItem(issue: RawIssue, overrides: Record<string, unknown> = {}): WorkItem {
   const f = { ...issue.fields, ...overrides } as RawIssue['fields'];
   const fields: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(f)) if (!BASE_FIELDS.includes(k)) fields[k] = v;
+  // Every fetched field, standard ones included, so require_field can check e.g. components.
+  for (const [k, v] of Object.entries(f)) fields[k] = v;
   return {
     key: issue.key,
     projectKey: f.project?.key ?? issue.key.split('-')[0],
@@ -137,6 +138,14 @@ export async function browsableProjects(keys: string[]): Promise<Set<string>> {
 }
 
 /** Issue reads as the caller respect both project permissions and issue security levels. */
+/** Hide, in each record's path, issues the current user cannot open. */
+export async function withVisiblePaths<T extends { path?: string[] }>(records: T[]): Promise<T[]> {
+  const keys = records.flatMap((r) => (r.path ? pathIssueKeys(r.path) : []));
+  if (!keys.length) return records;
+  const visible = await browsableIssues(keys);
+  return records.map((r) => (r.path ? { ...r, path: redactPath(r.path, visible) } : r));
+}
+
 export async function browsableIssues(keys: string[]): Promise<Set<string>> {
   const visible = new Set<string>();
   const unique = [...new Set(keys)];

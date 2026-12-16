@@ -129,7 +129,7 @@ export async function issuesReaching(
   pageId: string,
   edgesTo: (nodes: string[]) => Promise<Edge[]>,
   policy: GraphPolicy = DEFAULT_POLICY,
-  cap = 500,
+  cap = REACH_CAP,
 ): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
   // tails[node] = readable path from node onwards (excluding node itself)
@@ -151,6 +151,24 @@ export async function issuesReaching(
   }
   return result;
 }
+
+const STEP_KEY = /^(.*\s)?([A-Z][A-Z0-9_]*-\d+)$/;
+
+/** Issue keys named in a "why this applies" path. */
+export function pathIssueKeys(path: string[]): string[] {
+  return path.flatMap((s) => STEP_KEY.exec(s)?.[2] ?? []);
+}
+
+/** The path with issues the viewer cannot open replaced, so a path never reveals them. */
+export function redactPath(path: string[], visible: Set<string>): string[] {
+  return path.map((s) => {
+    const m = STEP_KEY.exec(s);
+    return m && !visible.has(m[2]) ? `${m[1] ?? ''}an issue you cannot view` : s;
+  });
+}
+
+/** Most connected issues one impact search follows; reaching it marks the report as truncated. */
+export const REACH_CAP = 500;
 
 /** Nodes one hop out that are worth expanding (issues only; pages are end points). */
 export function nextIssueNodes(edges: Edge[], policy: GraphPolicy = DEFAULT_POLICY): string[] {

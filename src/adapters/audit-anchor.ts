@@ -31,11 +31,19 @@ export function auditAnchor(store: AuditAnchorStore, legacy?: SharedProperties):
   };
   return {
     async read() {
-      await importLegacy();
+      try {
+        await importLegacy();
+      } catch (e) {
+        // Once SQL holds a head it is the authority; only a first upgrade needs the old property.
+        const head = await store.readAuditHead();
+        if (head) return head;
+        throw e;
+      }
       return store.readAuditHead();
     },
     async advance(head) {
-      await importLegacy();
+      // Never let the old property's availability stop the anchor moving forward.
+      await importLegacy().catch((e: unknown) => console.warn(`Legacy audit head unavailable; will retry: ${(e as Error).message}`));
       return store.advanceAuditHead(head);
     },
   };

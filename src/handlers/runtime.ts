@@ -27,7 +27,10 @@ export function selfHealing<T extends object>(store: T, migrate: () => Promise<u
           return await value.apply(target, args);
         } catch (e) {
           if (!isMissingTableError(e) && !isMissingColumnError(e)) throw e;
-          healed ??= migrate();
+          healed ??= migrate().catch((err: unknown) => {
+            healed = null; // retry on the next request instead of repeating this failure
+            throw err;
+          });
           await healed;
           return value.apply(target, args);
         }

@@ -2,7 +2,7 @@ import Resolver from '@forge/resolver';
 import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { DecisionStatus } from '../domain/types';
-import { fetchWorkItem, browsableIssues, browsableProjects, jiraNotifier, requiredFieldIds, isJiraAdmin, forgeDemoJira, forgeWorkSearch, forgeGraphSource, accountInfo } from '../adapters/jira';
+import { withVisiblePaths, fetchWorkItem, browsableIssues, browsableProjects, jiraNotifier, requiredFieldIds, isJiraAdmin, forgeDemoJira, forgeWorkSearch, forgeGraphSource, accountInfo } from '../adapters/jira';
 import { refreshNeighbourhood, setPathOverride, reportsForOwner } from '../services/graph';
 import { enforceNow, confirmStillValid, reassignOwner } from '../services/decisions';
 import { decisionImpact, previewImpact } from '../services/impact';
@@ -108,12 +108,14 @@ resolver.define('issuePanel', async ({ context }: Req) =>
     const owners = [...new Set(preview.result.violations.map((v) => v.ownerAccountId))].slice(0, 3);
     const [settings, actorIsAdmin] = await Promise.all([getSettings(d), isJiraAdmin()]);
     const teams = settings.teamworkGraph ? Object.fromEntries(await Promise.all(owners.map(async (o) => [o, await ownerTeams(o)] as const))) : {};
+    const shown = conflicts.filter((c) => c.status !== 'shadow');
+    const [violations, shownConflicts] = await Promise.all([withVisiblePaths(preview.result.violations), withVisiblePaths(shown)]);
     return {
       me,
       issueKey: key,
-      result: preview.result,
+      result: { ...preview.result, violations },
       applicable,
-      conflicts: conflicts.filter((c) => c.status !== 'shadow'),
+      conflicts: shownConflicts,
       conflictActions: await conflictActions(d, conflicts, me, { independentApproval: settings.independentApproval, actorIsAdmin }),
       exceptions,
       overrides,
@@ -182,7 +184,7 @@ resolver.define('reviewQueue', async ({ context }: Req) =>
     const [conflicts, reports, due] = await Promise.all([myReviewQueue(d, me, policy), reportsForOwner(d, me), decisionsDueForReview(d)]);
     const [visibleConflicts, visibleIssueKeys] = await Promise.all([visibleWork(conflicts), browsableIssues(reports.map((r) => r.issueKey))]);
     return {
-      conflicts: visibleConflicts,
+      conflicts: await withVisiblePaths(visibleConflicts),
       conflictActions: await conflictActions(d, visibleConflicts, me, policy),
       reports: reports.filter((r) => visibleIssueKeys.has(r.issueKey)),
       due: due.filter((x) => x.ownerAccountId === me),

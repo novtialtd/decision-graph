@@ -58,15 +58,17 @@ describe('durable audit anchor', () => {
     expect(await verifyAuditTrail(deps)).toEqual({ checked: 1, brokenAt: 1 });
   });
 
-  it('retries a failed legacy import and preserves a newer durable head', async () => {
+  it('serves the durable head while the legacy property is down, and retries the import later', async () => {
     const store = new MemoryStore();
     const shared = new FakeProperties();
     await shared.put('dg-audit-head', { sequence: 2, hash: 'old' });
     await store.advanceAuditHead({ sequence: 5, hash: 'new' });
     const anchor = auditAnchor(store, shared);
     shared.down = true;
-    await expect(anchor.read()).rejects.toThrow('Jira is unavailable');
-    shared.down = false;
     expect(await anchor.read()).toEqual({ sequence: 5, hash: 'new' });
+    shared.down = false;
+    const calls = shared.calls;
+    expect(await anchor.read()).toEqual({ sequence: 5, hash: 'new' });
+    expect(shared.calls).toBeGreaterThan(calls); // the import was retried, not skipped
   });
 });

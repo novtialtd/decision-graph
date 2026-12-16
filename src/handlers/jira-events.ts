@@ -8,7 +8,15 @@ import { notifyCreated, recordOrQueue } from '../services/agent-outbox';
 import { jiraAppProperties } from '../adapters/app-properties';
 import { deps, failClosed, installContextOf, syncAgentChecks } from './runtime';
 
-const WATCHED_FIELDS = new Set(['summary', 'description', 'labels', 'Component', 'components']);
+/** Content the rules read, plus fields that change which decisions apply (type, project, parent). */
+const WATCHED_FIELDS = new Set([
+  'summary', 'description', 'labels', 'Component', 'components',
+  'issuetype', 'project', 'parent', 'IssueParentAssociation', 'Parent', 'Epic Link',
+]);
+
+/** True when an edit can change a verdict: its content, or which decisions apply. */
+export const changesWatchedField = (items: { field: string; fieldId?: string }[]): boolean =>
+  items.some((i) => WATCHED_FIELDS.has(i.field) || WATCHED_FIELDS.has(i.fieldId ?? ''));
 
 /** Record a decided check and tell owners. Never throws, so it cannot change the verdict. */
 async function record(action: ProposedAction, result: CheckResult, graphAt: string | null): Promise<void> {
@@ -72,7 +80,7 @@ export async function onIssueEvent(event: IssueEvent): Promise<void> {
   }
   if (!isCreate) {
     const items = event.changelog?.items ?? [];
-    if (!items.some((i) => WATCHED_FIELDS.has(i.field) || WATCHED_FIELDS.has(i.fieldId ?? ''))) return;
+    if (!changesWatchedField(items)) return;
   }
   try {
     const d = deps();
@@ -90,12 +98,16 @@ export async function onIssueEvent(event: IssueEvent): Promise<void> {
 
 interface IssueLinkEvent {
   eventType: string;
+  /** Documented shape: the IDs are at the root of the event. */
+  sourceIssueId?: string | number;
+  destinationIssueId?: string | number;
+  /** Accepted too, in case a payload nests them. */
   issueLink?: { sourceIssueId?: string | number; destinationIssueId?: string | number };
 }
 
 /** avi:jira:created:issuelink / avi:jira:deleted:issuelink: refresh both ends of the link. */
 export async function onIssueLinkEvent(event: IssueLinkEvent): Promise<void> {
-  const ids = [event.issueLink?.sourceIssueId, event.issueLink?.destinationIssueId]
+  const ids = [event.sourceIssueId ?? event.issueLink?.sourceIssueId, event.destinationIssueId ?? event.issueLink?.destinationIssueId]
     .filter((x): x is string | number => x !== undefined && x !== null)
     .map(String)
     .filter((x) => /^\d+$/.test(x));

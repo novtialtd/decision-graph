@@ -71,7 +71,9 @@ function trialSummary(c: Conflict): Conflict {
  */
 export function withSharedDecisions<S extends Store & DecisionCache>(local: S, shared: SharedProperties, newToken: () => string): S {
   const decisions = new SharedMap<Decision>(shared, { prefix: DECISION_BUCKETS, buckets: 40, idOf: (d) => d.id, newer: newerDecision, whenFull: 'error' });
-  const exceptions = new SharedMap<DecisionException>(shared, { prefix: 'dg-x-', buckets: 10, idOf: (e) => e.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest' });
+  // An exception still in force is never evicted; only expired ones make room.
+  const inForce = (e: DecisionException) => !e.expiresAt || Date.parse(e.expiresAt) > Date.now();
+  const exceptions = new SharedMap<DecisionException>(shared, { prefix: 'dg-x-', buckets: 10, idOf: (e) => e.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest', keep: inForce });
   // Reports use different properties: a stale report writer cannot overwrite a bucket that
   // contains an owner's confirmation or exclusion, even before installations next merge.
   const ownerOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-oo-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });

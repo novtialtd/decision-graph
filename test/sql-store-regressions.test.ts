@@ -23,7 +23,7 @@ describe('SQL optimistic conflict updates', () => {
 
     await expect(new SqlStore().updateConflict({ ...conflict, status: 'excepted' }, 'open', 1)).rejects.toThrow(/changed/);
     expect(query.prepare.mock.calls[0][0]).toMatch(/WHERE id = \? AND status = \? AND version = \?/);
-    expect(bindUpdate.mock.calls[0]).toEqual(['excepted', expect.any(String), 2, 'c-1', 'open', 1]);
+    expect(bindUpdate.mock.calls[0]).toEqual(['excepted', expect.any(String), 2, null, 'c-1', 'open', 1]); // leaving open clears open_key
   });
 
   it('increments version zero for a legacy row in the atomic update and JSON record', async () => {
@@ -32,7 +32,7 @@ describe('SQL optimistic conflict updates', () => {
     await new SqlStore().updateConflict(conflict, 'open', 0);
     const params = bind.mock.calls[0] as unknown as unknown[];
     expect(JSON.parse(params[1] as string).version).toBe(1);
-    expect(params.slice(2)).toEqual([1, 'c-1', 'open', 0]);
+    expect(params.slice(2)).toEqual([1, 'd-1|PAY-1', 'c-1', 'open', 0]); // still open: keeps its open_key
   });
 });
 

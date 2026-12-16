@@ -64,6 +64,8 @@ export interface SharedMapOptions<T> {
   newer(a: T, b: T): boolean;
   /** What to do when a bucket and its neighbours are full. */
   whenFull: 'error' | 'drop_oldest';
+  /** Records that must never be evicted (for example exceptions still in force). */
+  keep?: (item: T) => boolean;
 }
 
 /**
@@ -118,23 +120,36 @@ export class SharedMap<T> {
     const keys = this.probeKeys(id);
     for (let attempt = 1; ; attempt++) {
       let written: string | null = null;
+      const buckets = new Map<string, Map<string, T>>();
       for (const k of keys) {
         const cur = this.merge([await this.bucket(k)]);
         const existing = cur.get(id);
         if (existing && !this.o.newer(item, existing)) return; // already there, or superseded
-        cur.set(id, item);
-        let next = { v: [...cur.values()] };
-        if (byteLength(next) > MAX_VALUE_BYTES) {
-          if (this.o.whenFull === 'error') continue;
-          while (next.v.length > 1 && byteLength(next) > MAX_VALUE_BYTES) {
-            const oldest = next.v.filter((x) => x !== item).reduce((a, b) => (this.o.newer(a, b) ? b : a));
-            next = { v: next.v.filter((x) => x !== oldest) };
-          }
-          if (byteLength(next) > MAX_VALUE_BYTES) return;
-        }
+        buckets.set(k, cur);
+      }
+      // First a bucket with room: nothing is evicted while any probed bucket has space.
+      for (const [k, cur] of buckets) {
+        const next = { v: [...new Map(cur).set(id, item).values()] };
+        if (byteLength(next) > MAX_VALUE_BYTES) continue;
         await this.shared.put(k, next);
         written = k;
         break;
+      }
+      // Then, if allowed, make room by dropping the oldest records that are not protected.
+      if (!written && this.o.whenFull === 'drop_oldest') {
+        for (const [k, cur] of buckets) {
+          let next = { v: [...new Map(cur).set(id, item).values()] };
+          while (byteLength(next) > MAX_VALUE_BYTES) {
+            const evictable = next.v.filter((x) => this.o.idOf(x) !== id && !this.o.keep?.(x));
+            if (!evictable.length) break;
+            const oldest = evictable.reduce((a, b) => (this.o.newer(a, b) ? b : a));
+            next = { v: next.v.filter((x) => x !== oldest) };
+          }
+          if (byteLength(next) > MAX_VALUE_BYTES) continue;
+          await this.shared.put(k, next);
+          written = k;
+          break;
+        }
       }
       if (!written) throw new DomainError('DecisionGraph has no room for this record. Retire or shorten older decisions.', 'INVALID');
       // Another writer may have replaced the bucket between our read and our write.

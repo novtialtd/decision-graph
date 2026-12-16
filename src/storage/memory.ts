@@ -112,6 +112,11 @@ export class MemoryStore implements Store {
 
   async insertConflict(c: Conflict) {
     if (this.conflicts.has(c.id)) throw new DomainError('Conflict already exists.', 'CONFLICT');
+    const open = (x: Conflict) => x.status === 'open' && x.issueKey ? `${x.decisionId}|${x.issueKey}` : null;
+    const k = open(c);
+    if (k && [...this.conflicts.values()].some((x) => open(x) === k)) {
+      throw new DomainError('An open conflict already exists for this decision and issue.', 'CONFLICT');
+    }
     this.conflicts.set(c.id, clone(c));
   }
   async getConflict(id: string) {

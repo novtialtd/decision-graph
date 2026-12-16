@@ -1,6 +1,6 @@
 import { analyseImpact, keysToJql, scopeToJql, type ImpactReport } from '../domain/impact';
 import { reachOf } from '../domain/engine';
-import { issuesReaching } from '../domain/graph';
+import { issuesReaching, REACH_CAP } from '../domain/graph';
 import { DomainError } from '../domain/lifecycle';
 import { parseDecisionDraft } from '../domain/validate';
 import type { Connection, Decision, WorkItem } from '../domain/types';
@@ -35,6 +35,8 @@ async function run(deps: Deps, search: WorkSearch, decision: Decision): Promise<
     if (!graphStale) {
       const policy = await graphPolicy(deps);
       const paths = await issuesReaching(decision.sourcePageId, (n) => deps.store.listEdgesTo(n), policy);
+      // Completed work is filtered later, so hitting the cap can hide open work: say so.
+      if (paths.size >= REACH_CAP) truncated = true;
       const overrides = await deps.store.listOverrides({ decisionId: decision.id });
       for (const [key, path] of paths) {
         const o = overrides.find((x) => x.issueKey === key);

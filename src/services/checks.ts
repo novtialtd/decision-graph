@@ -181,10 +181,21 @@ async function openConflicts(
     try {
       await deps.store.insertConflict(c);
     } catch (e) {
+      if (!(e instanceof DomainError && e.code === 'CONFLICT')) throw e;
       // Two readers importing the same agent check: the other one inserted it first.
       const won = told ? await deps.store.getConflict(told) : null;
-      if (!won) throw e;
-      out.push(won);
+      if (won) {
+        out.push(won);
+        continue;
+      }
+      // A simultaneous check opened the conflict first: join it, so everyone who tried is recorded
+      // and independent approval still applies to all of them.
+      const raced = status === 'open' && c.issueKey
+        ? (await deps.store.listConflicts({ status: 'open', issueKey: c.issueKey, limit: 100 })).find((x) => x.decisionId === decisionId)
+        : undefined;
+      if (!raced) throw e;
+      if (told && told !== raced.id) await deps.store.setSetting(conflictAliasKey(told), raced.id);
+      out.push(await addAttempt(deps, raced, action, vs));
       continue;
     }
     out.push(c);

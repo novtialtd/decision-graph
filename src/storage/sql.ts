@@ -107,7 +107,15 @@ const MIGRATIONS: [string, string][] = [
       hash VARCHAR(64) NOT NULL
     )`,
   ],
+  // At most one open conflict per decision and issue, even for simultaneous first checks.
+  // Existing rows keep NULL (MySQL allows many NULLs in a unique index).
+  ['v010_conflict_open_key', 'ALTER TABLE conflicts ADD COLUMN open_key VARCHAR(140) NULL'],
+  ['v011_conflict_open_key_unique', 'CREATE UNIQUE INDEX idx_conf_open_key ON conflicts (open_key)'],
 ];
+
+/** Set only while a conflict on an issue is open; NULL otherwise. */
+export const openKeyOf = (c: Pick<Conflict, 'status' | 'decisionId' | 'issueKey'>): string | null =>
+  c.status === 'open' && c.issueKey ? `${c.decisionId}|${c.issueKey}` : null;
 
 export async function runMigrations(): Promise<string[]> {
   let runner = migrationRunner;
@@ -276,10 +284,15 @@ export class SqlStore implements Store {
   }
 
   async insertConflict(c: Conflict): Promise<void> {
-    await sql
-      .prepare('INSERT INTO conflicts (id, decision_id, issue_key, status, created_at, version, body) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bindParams(c.id, c.decisionId, c.issueKey ?? null, c.status, c.createdAt, c.version ?? 0, JSON.stringify(c))
-      .execute();
+    try {
+      await sql
+        .prepare('INSERT INTO conflicts (id, decision_id, issue_key, status, created_at, version, open_key, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bindParams(c.id, c.decisionId, c.issueKey ?? null, c.status, c.createdAt, c.version ?? 0, openKeyOf(c), JSON.stringify(c))
+        .execute();
+    } catch (e) {
+      if (isDuplicateError(e)) throw new DomainError('An open conflict already exists for this decision and issue.', 'CONFLICT');
+      throw e;
+    }
   }
 
   async getConflict(id: string): Promise<Conflict | null> {
@@ -289,8 +302,8 @@ export class SqlStore implements Store {
 
   async updateConflict(c: Conflict, expectedStatus: Conflict['status'], expectedVersion: number): Promise<void> {
     const res = await sql
-      .prepare<import('@forge/sql').UpdateQueryResponse>('UPDATE conflicts SET status = ?, body = ?, version = ? WHERE id = ? AND status = ? AND version = ?')
-      .bindParams(c.status, JSON.stringify({ ...c, version: expectedVersion + 1 }), expectedVersion + 1, c.id, expectedStatus, expectedVersion)
+      .prepare<import('@forge/sql').UpdateQueryResponse>('UPDATE conflicts SET status = ?, body = ?, version = ?, open_key = ? WHERE id = ? AND status = ? AND version = ?')
+      .bindParams(c.status, JSON.stringify({ ...c, version: expectedVersion + 1 }), expectedVersion + 1, openKeyOf(c), c.id, expectedStatus, expectedVersion)
       .execute();
     if (res.rows.affectedRows > 0) return;
     const cur = await this.getConflict(c.id);
