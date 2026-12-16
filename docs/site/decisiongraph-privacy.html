@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DecisionGraph Privacy Policy | NOVTIA Ltd</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 760px; margin: 48px auto; padding: 0 20px; line-height: 1.6; color: #1d2125; }
+  h1 { font-size: 1.9rem; margin-bottom: 4px; }
+  h2 { font-size: 1.2rem; margin-top: 32px; }
+  .meta { color: #5e6c84; margin-top: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+  th, td { border: 1px solid #dfe1e6; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f4f5f7; }
+</style>
+</head>
+<body>
+<h1>DecisionGraph Privacy Policy</h1>
+<p class="meta">NOVTIA Ltd · Last updated 16 December 2026</p>
+
+<p>DecisionGraph is an app for Atlassian Jira and Confluence, built and provided by NOVTIA Ltd ("we"). It records a team's decisions and checks Jira work, and plans from AI agents, against them. This policy explains what the app stores, where, and why.</p>
+
+<h2>Where your data lives</h2>
+<p>DecisionGraph runs entirely on Atlassian's Forge platform. All data it stores is kept in Atlassian's own storage for your site (Forge SQL and Jira app properties). The app does not send data to any server operated by NOVTIA Ltd or by anyone else, and it contains no analytics or tracking. NOVTIA Ltd cannot access your site's data.</p>
+
+<h2>What the app stores</h2>
+<table>
+  <tr><th>Data</th><th>Why</th></tr>
+  <tr><td>Decisions your team records: title, statement, rationale, rules, the projects they cover, a link to their source page, and the owner's Atlassian account ID</td><td>To enforce the decision and show who owns it</td></tr>
+  <tr><td>Check records ("receipts"): issue and project key, the action (create, edit, move, plan check), the verdict, the decisions involved, the time, and the Atlassian account ID of the person who acted, or the name of the agent</td><td>A tamper-evident audit trail of every check</td></tr>
+  <tr><td>Conflicts and exception requests: the issue key, the terms or fields that conflicted, any note written by the requester or the owner, and their account IDs</td><td>So the decision owner can review and decide</td></tr>
+  <tr><td>Links between issues and Confluence pages, and owners' confirmations of those links</td><td>To know which decisions apply to which work</td></tr>
+  <tr><td>App settings chosen by a Jira administrator</td><td>To run the app as configured</td></tr>
+</table>
+<p>The app reads issue fields (such as summary, description, labels and components) to run a check. It stores only the parts that conflicted with a decision, not whole issues. It stores Atlassian account IDs, not names or email addresses; names are shown by Atlassian when the page is displayed.</p>
+
+<h2>Optional features</h2>
+<p><strong>Rovo agent and MCP.</strong> If you use the Decision Keeper agent in Rovo, or connect an AI tool through Atlassian's MCP server, the plan you describe is checked and a record of the check is stored as above. AI processing in Rovo is done by Atlassian under Atlassian's terms; DecisionGraph itself calls no AI service.</p>
+<p><strong>Teamwork Graph.</strong> Off by default. If a Jira administrator turns it on, the app reads which teams a decision owner belongs to and who owns a Confluence page, to suggest owners. This is read when needed and not stored.</p>
+
+<h2>Who can see it</h2>
+<p>People on your site see DecisionGraph data through Jira and Confluence, subject to Jira's permissions: details of work are shown only to people who can open that work. Audit evidence exports are limited to Jira administrators.</p>
+
+<h2>Retention and deletion</h2>
+<p>Data is kept while the app is installed, so the audit trail stays complete. When a site administrator uninstalls DecisionGraph, Atlassian removes the app's stored data in line with Atlassian's Forge data-retention rules.</p>
+
+<h2>Your rights</h2>
+<p>Because the data is stored in your Atlassian site, your site administrator controls it. Atlassian handles requests about Atlassian accounts. For questions about how DecisionGraph handles data, contact us below.</p>
+
+<h2>Contact</h2>
+<p>NOVTIA Ltd · <a href="https://nov-tia.com">nov-tia.com</a> · <a href="mailto:contact@nov-tia.com">contact@nov-tia.com</a></p>
+
+<h2>Changes</h2>
+<p>If we change this policy, we will update this page and its date.</p>
+</body>
+</html>
