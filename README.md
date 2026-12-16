@@ -1,6 +1,8 @@
 # DecisionGraph
 
-**Your team's decisions, enforced.** No person or AI agent quietly contradicts what's already been decided.
+**DecisionGraph stops Jira work, and AI agents, from breaking decisions your team already made.**
+
+Record a decision once in Confluence. DecisionGraph checks every new issue, status change and agent plan against it, blocks what breaks it, and asks the decision's owner. Built for software teams on Jira and Confluence.
 
 Teams record decisions in Confluence, then forget them. Months later someone, or now an agent, does the opposite. Existing decision-log apps *record* decisions. DecisionGraph *keeps work consistent with them*:
 
@@ -10,6 +12,15 @@ Teams record decisions in Confluence, then forget them. Months later someone, or
 4. **Prove:** every check writes a SHA-256 hash-chained receipt, anchored outside the receipt table, that anyone can verify from the Activity tab. People see the details of work in projects they can open.
 
 Built for **Codegeist 2026**, in the *Apps for Software Teams* category.
+
+## Try it
+
+1. **Install** from the [installation link](https://developer.atlassian.com/console/install/03cb301f-8c97-48ca-a2ec-8201bddee0e6?signature=AYABeHQpxjxSoxJjg9RIaV7wOB8AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB4YScHWunevFvjD4SqKlfwQAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDBtV9472RSuYuXFg6gIBEIA7XcPQruhFl7%2BRCGzCYKsqBRxrjxghQM8EROaLpNinyqY8rgNICKvqhycgrUO2CYGOQoSlnV5xuUaczzwAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgFBQUej7v3bAgpWhqpVzM53AAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMnDSP6G6gwB8oYiFNAgEQgDvybb2cLOvvzYa3o0LHrpFf%2FXclkeKjemEkXGKFnJa5KKr7jVyShbOnbGaniF58%2BX%2BlpUHi2%2B2pvIy47QAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAV1j8%2BwKQ6BWy4lSy5rUDcwAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAzjSKP%2BgwiyL7xYCkgCARCAO7e2kGecYBTi1V%2FgCxf0I%2B%2Br5X%2BWnYscovUWIJjjr%2FU5NgDlieKNWmcmstq4nJXp0psYBZf8vadaBH0wAgAAAAAMAAAQAAAAAAAAAAAAAAAAAIzlTIoRvDFtIb4XXAKtfqj%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJ%2FvpJDOI%2B3FT43k%2FBOSHomxr3kje70HxCq7JLhcbMEadIkQ%2FJJdjzAbuXYgHkoaKEj6KYAkSIwe7ial1mkx7pcMc8%3D&product=confluence&product=jira&product=compass&product=ecosystem). Install it into **Jira and Confluence** on the same site. The person installing must be an **organization admin** (Teamwork Graph permissions require it). The **Decision Keeper** agent needs a site with Rovo, such as a Codegeist development site (`forge site provision`).
+2. In Jira, open **Apps → DecisionGraph → Setup**, type a project key under **Demo data** and click **Load demo data**. This creates three decisions you own and three issues: one blocked, one clear, one with a warning.
+3. Create an issue in that project with the summary `Store card numbers in the orders table`. It appears at once in **My review queue** and **Activity** as blocked, with the owner @mentioned on the issue.
+4. In Rovo, ask **Decision Keeper**: *"For <issue key>, the plan is to store card numbers in the orders table. Does this conflict with any of our decisions?"*
+
+Privacy policy: [nov-tia.com/decisiongraph/privacy.html](https://nov-tia.com/decisiongraph/privacy.html). Support: contact@nov-tia.com.
 
 ## Surfaces
 

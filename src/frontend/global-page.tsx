@@ -520,7 +520,7 @@ function App() {
   const me = who.data.accountId;
   return (
     <Stack space="space.200">
-      <Text>Your team's decisions, enforced: no person or agent quietly contradicts what's already been decided.</Text>
+      <Text>Stops Jira work and AI agents from breaking decisions your team already made.</Text>
       <Tabs id="dg-tabs">
         <TabList>
           <Tab>My review queue</Tab>
