@@ -4,9 +4,8 @@ import type { Deps } from './context';
 import { GRAPH_REFRESHED_KEY, STRONG_LINKS_KEY, graphPolicy } from './graph';
 
 /**
- * Site-level settings. Teamwork Graph enrichment is OFF by default: the API is in
- * Early Access and its docs ask that apps calling it only be installed in test
- * organisations, so a Marketplace install must opt in explicitly.
+ * Site-level settings. Teamwork Graph enrichment is OFF by default (the API is in Forge
+ * Preview), so a site administrator opts in explicitly.
  */
 export const TWG_KEY = 'teamworkGraph.enabled';
 export const INDEPENDENT_APPROVAL_KEY = 'approvals.independent';

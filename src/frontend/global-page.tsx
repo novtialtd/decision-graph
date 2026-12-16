@@ -503,7 +503,7 @@ function Setup() {
 
       <Stack space="space.100">
         <Heading size="small">Teamwork Graph</Heading>
-        <Text>Shows each decision owner's teams and suggests owners from Confluence page ownership. The Teamwork Graph API is in Early Access; Atlassian asks that apps calling it only be installed in test organisations.</Text>
+        <Text>Shows each decision owner's teams and suggests owners from Confluence page ownership. Uses Atlassian's Teamwork Graph API (in Preview). Off by default; nothing is stored.</Text>
         <Inline space="space.100" alignBlock="center">
           <Toggle id="dg-twg" isChecked={data.settings.teamworkGraph} isDisabled={!data.isAdmin || busy} onChange={toggleTwg} />
           <Text>{data.settings.teamworkGraph ? 'On' : 'Off'}</Text>
