@@ -47,7 +47,12 @@ function Stat({ label, value }: { label: string; value: number | string }) {
 }
 
 function ReviewQueue({ me }: { me: string }) {
-  const { loading, data: queue, error, reload } = useResolver<{ conflicts: Conflict[]; reports: PathOverride[]; due: Decision[] }>('reviewQueue');
+  const { loading, data: queue, error, reload } = useResolver<{
+    conflicts: Conflict[];
+    conflictActions: Record<string, { uphold: boolean; grantException: boolean; supersede: boolean; needsIndependentApproval: boolean }>;
+    reports: PathOverride[];
+    due: Decision[];
+  }>('reviewQueue');
   const [msg, setMsg] = useState<string>();
   /** Outcome of the last button pressed on a conflict card, shown inside that card. */
   const [cardMsg, setCardMsg] = useState<{ id: string; ok: boolean; text: string }>();
@@ -87,7 +92,7 @@ function ReviewQueue({ me }: { me: string }) {
     return (
       <Stack space="space.100">
         {notice ? <Text color="color.text.success">{notice}</Text> : null}
-        <Text>Nothing waiting on you. Conflicts with decisions you own will appear here.</Text>
+        <Text>Nothing waiting on you. Conflicts with decisions you own and independent approvals you can grant will appear here.</Text>
       </Stack>
     );
   }
@@ -154,12 +159,15 @@ function ReviewQueue({ me }: { me: string }) {
               </Text>
             )}
             <Inline space="space.100">
-              <Button appearance="primary" onClick={() => resolve(c, 'uphold')}>Uphold</Button>
-              {c.issueKey ? <Button onClick={() => resolve(c, 'grant_exception')}>Grant exception</Button> : null}
-              <Button appearance="subtle" onClick={() => startSupersede(c.decisionId)}>
-                Supersede decision…
-              </Button>
+              {queue?.conflictActions[c.id]?.uphold ? <Button appearance="primary" onClick={() => resolve(c, 'uphold')}>Uphold</Button> : null}
+              {queue?.conflictActions[c.id]?.grantException ? <Button onClick={() => resolve(c, 'grant_exception')}>Grant exception</Button> : null}
+              {queue?.conflictActions[c.id]?.supersede ? (
+                <Button appearance="subtle" onClick={() => startSupersede(c.decisionId)}>
+                  Supersede decision…
+                </Button>
+              ) : null}
             </Inline>
+            {queue?.conflictActions[c.id]?.needsIndependentApproval && !queue.conflictActions[c.id]?.grantException ? <Text size="small">An independent Jira administrator must grant this exception.</Text> : null}
             {cardMsg?.id === c.id ? <Text color={cardMsg.ok ? 'color.text.success' : 'color.text.danger'}>{cardMsg.text}</Text> : null}
           </Stack>
         </SectionMessage>

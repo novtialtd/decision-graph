@@ -12,12 +12,19 @@ async function loadConflict(deps: Deps, id: string): Promise<Conflict> {
 
 /** The person who hit the conflict (or anyone who can see it) explains why an exception is needed. */
 export async function requestException(deps: Deps, conflictId: string, noteRaw: unknown, actorAccountId: string): Promise<Conflict> {
-  const c = await loadConflict(deps, conflictId);
-  if (c.status !== 'open') throw new DomainError('This conflict is already resolved.', 'CONFLICT');
   const note = str(noteRaw, 'note', { max: 2000 });
-  const next = { ...c, requestNote: `${note} (requested by ${actorAccountId})` };
-  await deps.store.updateConflict(next, 'open');
-  return next;
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const c = await loadConflict(deps, conflictId);
+    if (c.status !== 'open') throw new DomainError('This conflict is already resolved.', 'CONFLICT');
+    const next = { ...c, version: (c.version ?? 0) + 1, requestNote: `${note} (requested by ${actorAccountId})` };
+    try {
+      await deps.store.updateConflict(next, 'open', c.version ?? 0);
+      return next;
+    } catch (e) {
+      if (!(e instanceof DomainError && e.code === 'CONFLICT')) throw e;
+    }
+  }
+  throw new DomainError('This conflict is changing frequently. Try again.', 'CONFLICT');
 }
 
 export type Resolution = 'uphold' | 'grant_exception' | 'withdraw';
@@ -54,8 +61,8 @@ export async function resolveConflict(
     if (actorAccountId !== c.actorAccountId && actorAccountId !== decision.ownerAccountId) {
       throw new DomainError('Only the person who raised this, or the decision owner, can withdraw it.', 'FORBIDDEN');
     }
-    const conflict: Conflict = { ...c, status: 'withdrawn', resolutionNote: note || undefined, resolvedByAccountId: actorAccountId, resolvedAt: now };
-    await deps.store.updateConflict(conflict, 'open');
+    const conflict: Conflict = { ...c, version: (c.version ?? 0) + 1, status: 'withdrawn', resolutionNote: note || undefined, resolvedByAccountId: actorAccountId, resolvedAt: now };
+    await deps.store.updateConflict(conflict, 'open', c.version ?? 0);
     return { conflict };
   }
 
@@ -76,8 +83,8 @@ export async function resolveConflict(
   }
 
   if (input.resolution === 'uphold') {
-    const conflict: Conflict = { ...c, status: 'upheld', resolutionNote: note || undefined, resolvedByAccountId: actorAccountId, resolvedAt: now };
-    await deps.store.updateConflict(conflict, 'open');
+    const conflict: Conflict = { ...c, version: (c.version ?? 0) + 1, status: 'upheld', resolutionNote: note || undefined, resolvedByAccountId: actorAccountId, resolvedAt: now };
+    await deps.store.updateConflict(conflict, 'open', c.version ?? 0);
     return { conflict };
   }
 
@@ -97,19 +104,34 @@ export async function resolveConflict(
     createdAt: now,
   };
   // Resolve first: only one of two simultaneous resolutions may win, and nothing is granted if it lost.
-  const conflict: Conflict = { ...c, status: 'excepted', resolutionNote: note, resolvedByAccountId: actorAccountId, resolvedAt: now };
-  await deps.store.updateConflict(conflict, 'open');
+  const conflict: Conflict = { ...c, version: (c.version ?? 0) + 1, status: 'excepted', resolutionNote: note, resolvedByAccountId: actorAccountId, resolvedAt: now };
+  await deps.store.updateConflict(conflict, 'open', c.version ?? 0);
   try {
     await deps.store.insertException(exception);
   } catch (e) {
-    await deps.store.updateConflict(c, 'excepted'); // put it back in the queue
+    await deps.store.updateConflict({ ...c, version: conflict.version! + 1 }, 'excepted', conflict.version!); // put it back in the queue
     throw e;
   }
   return { conflict, exception };
 }
 
-/** Open conflicts waiting on decisions this person owns. */
-export async function myReviewQueue(deps: Deps, ownerAccountId: string): Promise<Conflict[]> {
-  const owned = await deps.store.listDecisions({ ownerAccountId });
-  return deps.store.listConflicts({ status: 'open', ownerDecisionIds: owned.map((d) => d.id), limit: 100 });
+/** Owner reviews, plus independent approvals an administrator can grant for an owner. */
+export async function myReviewQueue(deps: Deps, actorAccountId: string, policy: ApprovalPolicy = DEFAULT_POLICY): Promise<Conflict[]> {
+  if (!policy.independentApproval || !policy.actorIsAdmin) {
+    const owned = await deps.store.listDecisions({ ownerAccountId: actorAccountId });
+    return deps.store.listConflicts({ status: 'open', ownerDecisionIds: owned.map((d) => d.id), limit: 100 });
+  }
+  const decisions = new Map((await deps.store.listDecisions()).map((d) => [d.id, d]));
+  const result: Conflict[] = [];
+  for (let offset = 0; result.length < 100; offset += 500) {
+    const page = await deps.store.listConflicts({ status: 'open', limit: 500, offset });
+    for (const c of page) {
+      const owner = decisions.get(c.decisionId)?.ownerAccountId;
+      const raised = (id: string) => c.actorAccountId === id || (c.raisedBy ?? []).includes(id);
+      if (owner === actorAccountId || (c.issueKey && owner && raised(owner) && !raised(actorAccountId))) result.push(c);
+      if (result.length === 100) break;
+    }
+    if (page.length < 500) break;
+  }
+  return result;
 }

@@ -29,6 +29,10 @@ async function appendReceipt(
   graphAt: string | null,
   fixedId?: string,
 ): Promise<{ receipt: Receipt; existed: boolean }> {
+  if (fixedId) {
+    const found = await deps.store.getReceipt(fixedId);
+    if (found) return { receipt: found, existed: true };
+  }
   for (let attempt = 0; attempt < MAX_RECEIPT_RETRIES; attempt++) {
     const prev = await deps.store.latestReceipt();
     const receipt = buildReceipt(action, result, prev, fixedId ?? deps.newId(), graphAt);
@@ -40,8 +44,7 @@ async function appendReceipt(
       if (!(e instanceof DomainError && e.code === 'CONFLICT')) throw e;
       // Another writer took the sequence, or (fixed id) this receipt was already imported.
       if (fixedId) {
-        const recent = await deps.store.listReceipts({ fromSequence: Math.max(1, (prev?.sequence ?? 0) - 5), limit: 50 });
-        const found = recent.find((r) => r.id === fixedId);
+        const found = await deps.store.getReceipt(fixedId);
         if (found) return { receipt: found, existed: true };
       }
       await backoff(attempt + 1);
@@ -85,30 +88,37 @@ export function addedMessage(v: Violation, known: Set<string>): string {
 }
 
 async function addAttempt(deps: Deps, c: Conflict, action: ProposedAction, vs: Violation[]): Promise<Conflict> {
-  const who = action.actorAccountId;
-  const others = who && who !== c.actorAccountId && !c.raisedBy?.includes(who) ? [...(c.raisedBy ?? []), who].slice(-50) : c.raisedBy;
-  const known = new Set((c.covers ?? []).flatMap((x) => evidenceKeys(x.evidence).map((k) => `${x.constraintId}|${k}`)));
-  // Conflicts from before `covers` existed stay as they are: their exception covers the whole decision.
-  const fresh = c.covers ? vs.filter((v) => evidenceKeys(v.evidence).some((k) => !known.has(`${v.constraintId}|${k}`))) : [];
-  if (others === c.raisedBy && !fresh.length) return c;
-  const next: Conflict = {
-    ...c,
-    ...(others ? { raisedBy: others } : {}),
-    ...(fresh.length
-      ? {
-          covers: [...c.covers!, ...coversOf(fresh)],
-          evidence: [...new Set([...c.evidence, ...fresh.flatMap((v) => v.evidence)])],
-          message: [c.message, ...fresh.map((v) => addedMessage(v, known))].join(' ').slice(0, 4000),
-        }
-      : {}),
-  };
-  try {
-    await deps.store.updateConflict(next, c.status);
-    return next;
-  } catch (e) {
-    if (e instanceof DomainError && e.code === 'CONFLICT') return c; // resolved meanwhile
-    throw e;
+  for (let attempt = 0; attempt < 25; attempt++) {
+    if (c.status !== 'open') return c; // resolved while this check was recording
+    const who = action.actorAccountId;
+    const others = who && who !== c.actorAccountId && !c.raisedBy?.includes(who) ? [...(c.raisedBy ?? []), who] : c.raisedBy;
+    const known = new Set((c.covers ?? []).flatMap((x) => evidenceKeys(x.evidence).map((k) => `${x.constraintId}|${k}`)));
+    // Conflicts from before `covers` existed stay as they are: their exception covers the whole decision.
+    const fresh = c.covers ? vs.filter((v) => evidenceKeys(v.evidence).some((k) => !known.has(`${v.constraintId}|${k}`))) : [];
+    if (others === c.raisedBy && !fresh.length) return c;
+    const next: Conflict = {
+      ...c,
+      version: (c.version ?? 0) + 1,
+      ...(others ? { raisedBy: others } : {}),
+      ...(fresh.length
+        ? {
+            covers: [...c.covers!, ...coversOf(fresh)],
+            evidence: [...new Set([...c.evidence, ...fresh.flatMap((v) => v.evidence)])],
+            message: [c.message, ...fresh.map((v) => addedMessage(v, known))].join(' ').slice(0, 4000),
+          }
+        : {}),
+    };
+    try {
+      await deps.store.updateConflict(next, c.status, c.version ?? 0);
+      return next;
+    } catch (e) {
+      if (!(e instanceof DomainError && e.code === 'CONFLICT')) throw e;
+      const current = await deps.store.getConflict(c.id);
+      if (!current) throw e;
+      c = current;
+    }
   }
+  throw new DomainError('This conflict is changing frequently. Try again.', 'CONFLICT');
 }
 
 export const conflictAliasKey = (id: string) => `conflict_alias_${id}`;

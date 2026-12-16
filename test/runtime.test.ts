@@ -23,6 +23,16 @@ describe('selfHealing store', () => {
     await expect(s.get()).rejects.toThrow('boom');
     expect(migrate).not.toHaveBeenCalled();
   });
+  it('heals an existing installation whose column migration has not run yet', async () => {
+    let migrated = false;
+    const migrate = vi.fn(async () => { migrated = true; });
+    const s = selfHealing({ async updateConflict() {
+      if (!migrated) throw new Error("Unknown column 'version' in 'field list'");
+      return 'saved';
+    } }, migrate);
+    expect(await s.updateConflict()).toBe('saved');
+    expect(migrate).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('jira adapter mapping', () => {

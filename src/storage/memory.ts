@@ -3,6 +3,7 @@ import type { Decision, DecisionException } from '../domain/types';
 import type { Receipt } from '../domain/receipt';
 import type { Edge, PathOverride } from '../domain/graph';
 import type { Conflict, DecisionFilter, Store } from './store';
+import type { AuditHead } from '../services/context';
 
 const clone = <T>(v: T): T => structuredClone(v);
 
@@ -14,6 +15,7 @@ export class MemoryStore implements Store {
   settings = new Map<string, string>();
   edges: Edge[] = [];
   overrides: PathOverride[] = [];
+  auditHead: AuditHead | null = null;
 
   async replaceEdgesFrom(from: string, edges: Edge[]) {
     if (edges.some((e) => e.from !== from)) throw new DomainError('Edge does not start at the replaced node.', 'INVALID');
@@ -31,6 +33,8 @@ export class MemoryStore implements Store {
     return this.overrides.filter((o) => (!f.issueKey || o.issueKey === f.issueKey) && (!f.decisionId || o.decisionId === f.decisionId)).map(clone);
   }
   async putOverride(o: PathOverride) {
+    const existing = this.overrides.find((x) => x.decisionId === o.decisionId && x.issueKey === o.issueKey);
+    if (o.state === 'reported' && existing && existing.state !== 'reported') return;
     this.overrides = [...this.overrides.filter((x) => !(x.decisionId === o.decisionId && x.issueKey === o.issueKey)), clone(o)];
   }
 
@@ -84,6 +88,16 @@ export class MemoryStore implements Store {
     const r = this.receipts.at(-1);
     return r ? clone(r) : null;
   }
+  async getReceipt(id: string) {
+    const r = this.receipts.find((r) => r.id === id);
+    return r ? clone(r) : null;
+  }
+  async readAuditHead(): Promise<AuditHead | null> {
+    return this.auditHead ? clone(this.auditHead) : null;
+  }
+  async advanceAuditHead(head: AuditHead): Promise<void> {
+    if (!this.auditHead || head.sequence > this.auditHead.sequence) this.auditHead = clone(head);
+  }
   async insertReceipt(r: Receipt) {
     if (this.receipts.some((x) => x.sequence === r.sequence || x.id === r.id)) throw new DomainError('Receipt sequence taken.', 'CONFLICT');
     this.receipts.push(clone(r));
@@ -104,11 +118,12 @@ export class MemoryStore implements Store {
     const c = this.conflicts.get(id);
     return c ? clone(c) : null;
   }
-  async updateConflict(c: Conflict, expectedStatus: Conflict['status']) {
+  async updateConflict(c: Conflict, expectedStatus: Conflict['status'], expectedVersion: number) {
     const cur = this.conflicts.get(c.id);
     if (!cur) throw new DomainError('Conflict not found.', 'NOT_FOUND');
     if (cur.status !== expectedStatus) throw new DomainError('This conflict is already resolved.', 'CONFLICT');
-    this.conflicts.set(c.id, clone(c));
+    if ((cur.version ?? 0) !== expectedVersion) throw new DomainError('This conflict changed. Reload and try again.', 'CONFLICT');
+    this.conflicts.set(c.id, clone({ ...c, version: expectedVersion + 1 }));
   }
   async listConflicts(f: { status?: Conflict['status']; ownerDecisionIds?: string[]; issueKey?: string; limit: number; offset?: number }) {
     const from = f.offset ?? 0;

@@ -17,3 +17,7 @@ export function isDuplicateError(err: unknown): boolean {
 export function isMissingTableError(err: unknown): boolean {
   return /doesn't exist|does not exist|no such table|Unknown table|ER_NO_SUCH_TABLE/i.test(sqlErrorText(err));
 }
+
+export function isMissingColumnError(err: unknown): boolean {
+  return /unknown column|no such column|ER_BAD_FIELD_ERROR/i.test(sqlErrorText(err));
+}

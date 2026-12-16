@@ -13,8 +13,9 @@ export interface DecisionCache {
 }
 
 /*
- * Property budget (Jira allows 100 per app): 40 decision buckets, 10 exception, 6 override and
+ * Property budget (Jira allows 100 per app): 40 decision buckets, 10 exception, 9 override and
  * 6 trial buckets, 4 single keys, and at most 25 waiting agent checks (services/agent-outbox.ts).
+ * The six legacy override properties fit within the remaining space during migration.
  */
 export const DECISION_BUCKETS = 'dg-d-';
 export const DECISIONS_REV_KEY = 'dg-decisions-rev';
@@ -23,7 +24,8 @@ export const SETTINGS_KEY = 'dg-settings';
 export const LEGACY_DECISION_PREFIX = 'dg-decision-';
 export const LEGACY_TRIAL_PREFIX = 'dg-trial-';
 /** Local setting: which shared revision the local copy holds. */
-export const LOCAL_REV_SETTING = 'shared_rev_v2';
+export const LOCAL_REV_SETTING = 'shared_rev_v3';
+const PREVIOUS_LOCAL_REV_SETTING = 'shared_rev_v2';
 const SETTINGS_SHARED_SETTING = 'shared_settings_uploaded';
 
 /** Site-wide settings, the same in every installation. */
@@ -42,6 +44,7 @@ export function newerDecision(a: Decision, b: Decision): boolean {
 }
 
 function newerOverride(a: PathOverride, b: PathOverride): boolean {
+  if ((a.state === 'reported') !== (b.state === 'reported')) return a.state !== 'reported';
   return a.at !== b.at ? a.at > b.at : JSON.stringify(a) > JSON.stringify(b);
 }
 
@@ -69,8 +72,24 @@ function trialSummary(c: Conflict): Conflict {
 export function withSharedDecisions<S extends Store & DecisionCache>(local: S, shared: SharedProperties, newToken: () => string): S {
   const decisions = new SharedMap<Decision>(shared, { prefix: DECISION_BUCKETS, buckets: 40, idOf: (d) => d.id, newer: newerDecision, whenFull: 'error' });
   const exceptions = new SharedMap<DecisionException>(shared, { prefix: 'dg-x-', buckets: 10, idOf: (e) => e.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest' });
-  const overrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-o-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
+  // Reports use different properties: a stale report writer cannot overwrite a bucket that
+  // contains an owner's confirmation or exclusion, even before installations next merge.
+  const ownerOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-oo-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
+  const reportedOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-or-', buckets: 3, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
+  const legacyOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-o-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
   const trials = new SharedMap<Conflict>(shared, { prefix: 'dg-t-', buckets: 6, idOf: (c) => c.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest' });
+
+  const putSharedOverride = (o: PathOverride) => (o.state === 'reported' ? reportedOverrides : ownerOverrides).put(o);
+  const readSharedOverrides = async (keys: string[]): Promise<Map<string, PathOverride>> => {
+    const merged = new Map<string, PathOverride>();
+    for (const records of await Promise.all([ownerOverrides.readAll(keys), reportedOverrides.readAll(keys)])) {
+      for (const [id, o] of records) {
+        const cur = merged.get(id);
+        if (!cur || newerOverride(o, cur)) merged.set(id, o);
+      }
+    }
+    return merged;
+  };
 
   const bumpRevision = () => shared.put(DECISIONS_REV_KEY, { rev: newToken() });
   const readRevision = async () => {
@@ -162,7 +181,17 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
       pushed += 1;
     }
 
-    const sharedOv = await overrides.readAll(keys);
+    const sharedOv = await readSharedOverrides(keys);
+    // The previous layout mixed reports and owner judgements. Move its records before
+    // removing those properties. Owner judgements retain their previous six-bucket capacity.
+    const legacyOv = await legacyOverrides.readAll(keys);
+    for (const [id, o] of legacyOv) {
+      await putSharedOverride(o);
+      const cur = sharedOv.get(id);
+      if (!cur || newerOverride(o, cur)) sharedOv.set(id, o);
+      pushed += 1;
+    }
+    await mapLimit(keys.filter((k) => k.startsWith('dg-o-')), 8, (k) => shared.remove(k));
     const localOv = new Map((await local.listOverrides({})).map((o) => [overrideId(o), o]));
     for (const [id, o] of sharedOv) {
       const mine = localOv.get(id);
@@ -171,7 +200,7 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
     for (const [id, o] of localOv) {
       const s = sharedOv.get(id);
       if (s && !newerOverride(o, s)) continue;
-      await overrides.put(o);
+      await putSharedOverride(o);
       pushed += 1;
     }
 
@@ -189,7 +218,7 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
         const rev = (await readRevision()) || 'none';
         if (mine !== rev) await sync(rev);
       } catch (e) {
-        if (mine === null) throw e; // never synced: the local copy cannot be trusted
+        if (mine === null && await local.getSetting(PREVIOUS_LOCAL_REV_SETTING) === null) throw e; // never synced: the local copy cannot be trusted
         console.warn(`Using this installation's copy of the decisions: ${(e as Error).message}`);
       }
     })().finally(() => {
@@ -235,7 +264,8 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
     },
     async putOverride(o) {
       await local.putOverride(o);
-      await publish('a link decision', () => overrides.put(o));
+      const saved = (await local.listOverrides({ decisionId: o.decisionId, issueKey: o.issueKey }))[0];
+      if (saved) await publish('a link decision', () => putSharedOverride(saved));
     },
     async insertConflict(c) {
       await local.insertConflict(c);

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getAppContext } from '@forge/api';
 import { DomainError } from '../domain/lifecycle';
 import { SqlStore, runMigrations } from '../storage/sql';
-import { isMissingTableError } from '../storage/sql-errors';
+import { isMissingColumnError, isMissingTableError } from '../storage/sql-errors';
 import { JiraError, jiraNotifier } from '../adapters/jira';
 import { jiraAppProperties } from '../adapters/app-properties';
 import { auditAnchor } from '../adapters/audit-anchor';
@@ -14,7 +14,7 @@ let cached: Deps | null = null;
 
 /**
  * The install event can arrive minutes after installation, so the first request may beat
- * the migrations. If a query fails on a missing table, run migrations once and retry.
+ * the migrations. If a query fails on a missing table or column, run migrations once and retry.
  */
 export function selfHealing<T extends object>(store: T, migrate: () => Promise<unknown>): T {
   let healed: Promise<unknown> | null = null;
@@ -26,7 +26,7 @@ export function selfHealing<T extends object>(store: T, migrate: () => Promise<u
         try {
           return await value.apply(target, args);
         } catch (e) {
-          if (!isMissingTableError(e)) throw e;
+          if (!isMissingTableError(e) && !isMissingColumnError(e)) throw e;
           healed ??= migrate();
           await healed;
           return value.apply(target, args);
@@ -39,8 +39,9 @@ export function selfHealing<T extends object>(store: T, migrate: () => Promise<u
 export function deps(): Deps {
   if (!cached) {
     // Decisions are shared across the Jira and Confluence installations; everything else is local SQL.
-    const store = withSharedDecisions(selfHealing(new SqlStore(), runMigrations), jiraAppProperties, () => randomUUID());
-    cached = { store, now: () => new Date(), newId: () => randomUUID(), anchor: auditAnchor(jiraAppProperties) };
+    const local = selfHealing(new SqlStore(), runMigrations);
+    const store = withSharedDecisions(local, jiraAppProperties, () => randomUUID());
+    cached = { store, now: () => new Date(), newId: () => randomUUID(), anchor: auditAnchor(local, jiraAppProperties) };
   }
   return cached;
 }

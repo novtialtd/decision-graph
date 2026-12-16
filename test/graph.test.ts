@@ -148,6 +148,52 @@ describe('graph services', () => {
     expect(spy.mock.calls.map((c) => c[0]).sort()).toEqual(['PAY-12', 'PAY-7']);
   });
 
+  it('sweep hydrates an older parent even when only its child was recently updated', async () => {
+    const recentChild: GraphSource = { ...src, async recentlyUpdated() { return ['PAY-7']; } };
+    expect(await sweep(deps, recentChild, { days: 30, cap: 1000 })).toEqual({ refreshed: 1, failed: 0 });
+    const graph = await connectionsForItem(deps, 'PAY-7', [pageDecision]);
+    expect(graph.stale).toBe(false);
+    expect(graph.connections.get('d1')?.path).toEqual(['PAY-7', 'parent PAY-12', 'page "Payments Architecture"']);
+  });
+
+  it('does not mark a sweep fresh when a required neighbour fails to refresh', async () => {
+    const failedParent: GraphSource = {
+      async recentlyUpdated() { return ['PAY-7']; },
+      async issueEdges(key) {
+        if (key === 'PAY-12') throw new Error('parent unavailable');
+        return src.issueEdges(key);
+      },
+    };
+    expect(await sweep(deps, failedParent, { days: 30, cap: 1000 })).toEqual({ refreshed: 0, failed: 1 });
+    expect(await store.getSetting(GRAPH_REFRESHED_KEY)).toBeNull();
+  });
+
+  it('removes cached page links when a neighbour no longer exists', async () => {
+    await store.replaceEdgesFrom('issue:PAY-12', [E.page('PAY-12', '123', 'Payments Architecture')]);
+    const deletedParent: GraphSource = {
+      async recentlyUpdated() { return ['PAY-7']; },
+      async issueEdges(key) { return key === 'PAY-12' ? null : src.issueEdges(key); },
+    };
+    await sweep(deps, deletedParent, { days: 30, cap: 1000 });
+    expect(await store.listEdgesFrom(['issue:PAY-12'])).toEqual([]);
+    expect((await connectionsForItem(deps, 'PAY-7', [pageDecision])).connections.size).toBe(0);
+  });
+
+  it('refreshes every strong neighbour when an issue has more than ten', async () => {
+    await store.setSetting(STRONG_LINKS_KEY, JSON.stringify(['Blocks']));
+    const neighbours = Array.from({ length: 11 }, (_, i) => `PAY-${101 + i}`);
+    const linked: GraphSource = {
+      async recentlyUpdated() { return ['PAY-7']; },
+      async issueEdges(key) {
+        return { key, edges: key === 'PAY-7'
+          ? neighbours.map((to) => E.link(key, to, 'Blocks', 'blocks'))
+          : [E.page(key, '123', 'Payments Architecture')] };
+      },
+    };
+    await refreshNeighbourhood(deps, linked, 'PAY-7');
+    expect((await store.listEdgesFrom(neighbours.map((key) => `issue:${key}`))).length).toBe(11);
+  });
+
   it('trial-run conflicts are recorded as shadow, never open', async () => {
     const trial = decision({ id: 'd3', trialUntil: '2026-12-31T00:00:00Z' });
     await store.insertDecision(trial);

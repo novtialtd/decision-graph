@@ -2,7 +2,7 @@ import Resolver from '@forge/resolver';
 import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { DecisionStatus } from '../domain/types';
-import { fetchWorkItem, browsableProjects, jiraNotifier, requiredFieldIds, isJiraAdmin, forgeDemoJira, forgeWorkSearch, forgeGraphSource, accountInfo } from '../adapters/jira';
+import { fetchWorkItem, browsableIssues, browsableProjects, jiraNotifier, requiredFieldIds, isJiraAdmin, forgeDemoJira, forgeWorkSearch, forgeGraphSource, accountInfo } from '../adapters/jira';
 import { refreshNeighbourhood, setPathOverride, reportsForOwner } from '../services/graph';
 import { enforceNow, confirmStillValid, reassignOwner } from '../services/decisions';
 import { decisionImpact, previewImpact } from '../services/impact';
@@ -10,7 +10,9 @@ import { ownerTeams, pageOwnerAccountIds } from '../adapters/teamwork-graph';
 import { runCheck } from '../services/checks';
 import { changeStatus, createDecision, getDecisionWithHistory, listDecisions, supersedeDecision, decisionsDueForReview } from '../services/decisions';
 import { requestAndNotify } from '../services/agent-outbox';
-import { myReviewQueue, resolveConflict, type Resolution } from '../services/reviews';
+import { myReviewQueue, resolveConflict, type ApprovalPolicy, type Resolution } from '../services/reviews';
+import type { Conflict } from '../storage/store';
+import type { Deps } from '../services/context';
 import { health, verifyAuditTrail } from '../services/audit';
 import { evidenceReport } from '../services/evidence';
 import { getSettings, updateSettings } from '../services/settings';
@@ -37,6 +39,40 @@ function actor(ctx: Ctx): string {
 }
 
 const STATUSES: DecisionStatus[] = ['proposed', 'accepted', 'superseded', 'deprecated', 'rejected'];
+
+/** Owning a decision does not grant access to the Jira work it affects. */
+async function visibleWork<T extends { issueKey?: string; projectKey: string }>(rows: T[]): Promise<T[]> {
+  const [issues, projects] = await Promise.all([
+    browsableIssues(rows.flatMap((r) => r.issueKey ? [r.issueKey] : [])),
+    browsableProjects(rows.filter((r) => !r.issueKey).map((r) => r.projectKey)),
+  ]);
+  return rows.filter((r) => r.issueKey ? issues.has(r.issueKey) : projects.has(r.projectKey));
+}
+
+async function accessibleConflict(d: Deps, id: string): Promise<Conflict> {
+  const conflict = await d.store.getConflict(id);
+  if (!conflict) throw new DomainError('Conflict not found.', 'NOT_FOUND');
+  if (!(await visibleWork([conflict])).length) throw new DomainError('You cannot access this work item.', 'FORBIDDEN');
+  return conflict;
+}
+
+/** The UI offers the same owner/independent-administrator actions that the service authorizes. */
+async function conflictActions(d: Deps, conflicts: Conflict[], me: string, policy: ApprovalPolicy) {
+  const decisions = new Map((await d.store.listDecisions()).map((decision) => [decision.id, decision]));
+  return Object.fromEntries(conflicts.map((c) => {
+    const owner = decisions.get(c.decisionId)?.ownerAccountId;
+    const raised = (id: string) => c.actorAccountId === id || (c.raisedBy ?? []).includes(id);
+    const own = owner === me;
+    const adminApproval = Boolean(owner && policy.independentApproval && policy.actorIsAdmin && raised(owner) && !raised(me));
+    return [c.id, {
+      uphold: own,
+      grantException: Boolean(c.issueKey && (own || adminApproval) && (!policy.independentApproval || !raised(me))),
+      withdraw: own || c.actorAccountId === me,
+      supersede: own,
+      needsIndependentApproval: Boolean(owner && policy.independentApproval && raised(owner)),
+    }];
+  }));
+}
 
 const resolver = new Resolver();
 
@@ -70,14 +106,15 @@ resolver.define('issuePanel', async ({ context }: Req) =>
     ]);
     const applicable = all.filter((x) => preview.result.applicableDecisionIds.includes(x.id));
     const owners = [...new Set(preview.result.violations.map((v) => v.ownerAccountId))].slice(0, 3);
-    const twg = (await getSettings(d)).teamworkGraph;
-    const teams = twg ? Object.fromEntries(await Promise.all(owners.map(async (o) => [o, await ownerTeams(o)] as const))) : {};
+    const [settings, actorIsAdmin] = await Promise.all([getSettings(d), isJiraAdmin()]);
+    const teams = settings.teamworkGraph ? Object.fromEntries(await Promise.all(owners.map(async (o) => [o, await ownerTeams(o)] as const))) : {};
     return {
       me,
       issueKey: key,
       result: preview.result,
       applicable,
       conflicts: conflicts.filter((c) => c.status !== 'shadow'),
+      conflictActions: await conflictActions(d, conflicts, me, { independentApproval: settings.independentApproval, actorIsAdmin }),
       exceptions,
       overrides,
       ownerTeams: teams,
@@ -110,7 +147,12 @@ resolver.define('supersede', async ({ payload, context }: Req) =>
 );
 
 resolver.define('requestException', async ({ payload, context }: Req) =>
-  safely(async () => requestAndNotify(deps(), str(payload.conflictId, 'conflictId', { max: 64 }), payload.note, actor(context), jiraNotifier)),
+  safely(async () => {
+    const me = actor(context);
+    const d = deps();
+    const conflict = await accessibleConflict(d, str(payload.conflictId, 'conflictId', { max: 64 }));
+    return requestAndNotify(d, conflict.id, payload.note, me, jiraNotifier);
+  }),
 );
 
 resolver.define('resolveConflict', async ({ payload, context }: Req) =>
@@ -118,11 +160,13 @@ resolver.define('resolveConflict', async ({ payload, context }: Req) =>
     const resolution = payload.resolution as Resolution;
     if (!['uphold', 'grant_exception', 'withdraw'].includes(resolution)) throw new DomainError('Unknown resolution.', 'INVALID');
     const d = deps();
+    const me = actor(context);
+    const conflict = await accessibleConflict(d, str(payload.conflictId, 'conflictId', { max: 64 }));
     const [settings, actorIsAdmin] = await Promise.all([getSettings(d), resolution === 'grant_exception' ? isJiraAdmin() : Promise.resolve(false)]);
     return resolveConflict(
       d,
-      { conflictId: str(payload.conflictId, 'conflictId', { max: 64 }), resolution, note: payload.note, expiresAt: payload.expiresAt },
-      actor(context),
+      { conflictId: conflict.id, resolution, note: payload.note, expiresAt: payload.expiresAt },
+      me,
       { independentApproval: settings.independentApproval, actorIsAdmin },
     );
   }),
@@ -133,14 +177,27 @@ resolver.define('reviewQueue', async ({ context }: Req) =>
     const me = actor(context);
     await syncAgentChecks(context);
     const d = deps();
-    const [conflicts, reports, due] = await Promise.all([myReviewQueue(d, me), reportsForOwner(d, me), decisionsDueForReview(d)]);
-    return { conflicts, reports, due: due.filter((x) => x.ownerAccountId === me) };
+    const [settings, actorIsAdmin] = await Promise.all([getSettings(d), isJiraAdmin()]);
+    const policy = { independentApproval: settings.independentApproval, actorIsAdmin };
+    const [conflicts, reports, due] = await Promise.all([myReviewQueue(d, me, policy), reportsForOwner(d, me), decisionsDueForReview(d)]);
+    const [visibleConflicts, visibleIssueKeys] = await Promise.all([visibleWork(conflicts), browsableIssues(reports.map((r) => r.issueKey))]);
+    return {
+      conflicts: visibleConflicts,
+      conflictActions: await conflictActions(d, visibleConflicts, me, policy),
+      reports: reports.filter((r) => visibleIssueKeys.has(r.issueKey)),
+      due: due.filter((x) => x.ownerAccountId === me),
+    };
   }),
 );
 
 /** Owner confirms or excludes a connected path for one issue; anyone may report it as not relevant. */
 resolver.define('setPathOverride', async ({ payload, context }: Req) =>
-  safely(async () => setPathOverride(deps(), { decisionId: payload.decisionId, issueKey: payload.issueKey, state: payload.state, note: payload.note }, actor(context))),
+  safely(async () => {
+    const me = actor(context);
+    const key = str(payload.issueKey, 'issueKey', { max: 64 }).toUpperCase();
+    if (!(await browsableIssues([key])).has(key)) throw new DomainError('You cannot access this work item.', 'FORBIDDEN');
+    return setPathOverride(deps(), { decisionId: payload.decisionId, issueKey: key, state: payload.state, note: payload.note }, me);
+  }),
 );
 
 /** Owner ends a decision's trial run; enforcement starts now. */
@@ -150,13 +207,9 @@ resolver.define('enforceNow', async ({ payload, context }: Req) => safely(async 
 resolver.define('trialHits', async ({ payload, context }: Req) =>
   safely(async () => {
     actor(context);
-    const me = actor(context);
     const id = str(payload.id, 'id', { max: 64 });
     const hits = await deps().store.listConflicts({ status: 'shadow', ownerDecisionIds: [id], limit: 50 });
-    const decision = await deps().store.getDecision(id);
-    if (decision?.ownerAccountId === me || (await isJiraAdmin())) return hits;
-    const visible = await browsableProjects(hits.map((c) => c.projectKey));
-    return hits.filter((c) => visible.has(c.projectKey));
+    return visibleWork(hits);
   }),
 );
 
@@ -207,11 +260,10 @@ resolver.define('recentReceipts', async ({ context }: Req) =>
     if (!latest) return [];
     const rows = await d.store.listReceipts({ fromSequence: Math.max(1, latest.sequence - 24), limit: 25 });
     rows.reverse();
-    // The audit trail covers every project; people see the details of work in projects they can open.
-    if (await isJiraAdmin()) return rows;
-    const visible = await browsableProjects(rows.map((r) => r.projectKey));
+    // Issue security still applies even when the caller can browse the project or administer Jira.
+    const visible = new Set((await visibleWork(rows)).map((r) => r.id));
     return rows.map((r) =>
-      visible.has(r.projectKey) ? r : { id: r.id, sequence: r.sequence, verdict: r.verdict, actorType: r.actorType, actionType: r.actionType, projectKey: 'Hidden', createdAt: r.createdAt },
+      visible.has(r.id) ? r : { id: r.id, sequence: r.sequence, verdict: r.verdict, actorType: r.actorType, actionType: r.actionType, projectKey: 'Hidden', createdAt: r.createdAt },
     );
   }),
 );

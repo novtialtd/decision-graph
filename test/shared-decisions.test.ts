@@ -1,9 +1,11 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { MemoryStore } from '../src/storage/memory';
-import { withSharedDecisions } from '../src/storage/shared-decisions';
+import { DECISIONS_REV_KEY, withSharedDecisions } from '../src/storage/shared-decisions';
 import type { Deps } from '../src/services/context';
 import { createDecision, changeStatus, supersedeDecision, listDecisions } from '../src/services/decisions';
 import { runCheck } from '../src/services/checks';
+import { setPathOverride } from '../src/services/graph';
+import type { PathOverride } from '../src/domain/graph';
 import { FakeProperties } from './fake-properties';
 import { action, decision, NOW, OWNER } from './fixtures';
 
@@ -102,5 +104,59 @@ describe('decisions shared between installations', () => {
     await jira.store.insertDecision(decision({ id: 'dup' }));
     await expect(jira.store.insertDecision(decision({ id: 'dup' }))).rejects.toThrow(/already exists/);
     await expect(jira.store.insertDecision(decision({ id: 'big', rationale: 'x'.repeat(40_000) }))).rejects.toThrow(/too large/);
+  });
+
+  it.each(['confirmed', 'excluded'] as const)('a delayed report cannot replace an owner %s judgement across installations', async (state) => {
+    const jira = install();
+    const confluence = install();
+    await jira.store.insertDecision(decision());
+    await confluence.store.listOverrides({});
+    const put = shared.put.bind(shared);
+    let releaseReport!: () => void;
+    let reportWaiting!: () => void;
+    const blocked = new Promise<void>((resolve) => { reportWaiting = resolve; });
+    const release = new Promise<void>((resolve) => { releaseReport = resolve; });
+    shared.put = async (key, value) => {
+      const records = (value as { v?: PathOverride[] })?.v;
+      if (records?.some((o) => o.state === 'reported')) {
+        reportWaiting();
+        await release;
+      }
+      return put(key, value);
+    };
+    // Give the report the later timestamp too: owner judgement takes precedence over recency.
+    const reporter = { ...confluence, now: () => new Date(NOW.getTime() + 1000) };
+    const report = setPathOverride(reporter, { decisionId: 'd-card', issueKey: 'PAY-42', state: 'reported', note: 'Not relevant' }, 'acc-dev');
+    await blocked;
+    await setPathOverride(jira, { decisionId: 'd-card', issueKey: 'PAY-42', state }, OWNER);
+    releaseReport();
+    expect((await report).state).toBe(state);
+    for (const installation of [jira, confluence, install()]) {
+      expect(await installation.store.listOverrides({ issueKey: 'PAY-42' })).toMatchObject([{ state, byAccountId: OWNER }]);
+    }
+  });
+
+  it('migrates mixed legacy override buckets while preserving owner precedence', async () => {
+    const owner: PathOverride = { decisionId: 'd-card', issueKey: 'PAY-42', state: 'confirmed', byAccountId: OWNER, at: NOW.toISOString() };
+    const report: PathOverride = { ...owner, state: 'reported', byAccountId: 'acc-dev', at: new Date(NOW.getTime() + 1000).toISOString() };
+    await shared.put('dg-o-00', { v: [owner] });
+    await shared.put('dg-o-01', { v: [report] });
+    await shared.put(DECISIONS_REV_KEY, { rev: 'before-migration' });
+    const previousInstall = new MemoryStore();
+    await previousInstall.setSetting('shared_rev_v2', 'before-migration');
+    await previousInstall.putOverride(report);
+    const jira = install(previousInstall);
+    expect(await jira.store.listOverrides({})).toEqual([owner]);
+    expect([...shared.data.keys()].some((key) => key.startsWith('dg-o-'))).toBe(false);
+    expect([...shared.data.keys()].some((key) => key.startsWith('dg-oo-'))).toBe(true);
+    expect(await install().store.listOverrides({})).toEqual([owner]);
+  });
+
+  it('keeps an already synced installation usable if Jira is offline during migration', async () => {
+    const previousInstall = new MemoryStore();
+    await previousInstall.insertDecision(decision());
+    await previousInstall.setSetting('shared_rev_v2', 'before-migration');
+    shared.down = true;
+    expect(await install(previousInstall).store.listDecisions()).toEqual([decision()]);
   });
 });

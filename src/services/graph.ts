@@ -88,7 +88,8 @@ export async function setPathOverride(
   }
   const o: PathOverride = { decisionId, issueKey, state, byAccountId: actorAccountId, ...(note ? { note } : {}), at: deps.now().toISOString() };
   await deps.store.putOverride(o);
-  return o;
+  // Storage preserves an owner judgement even if it arrived after a report's initial read.
+  return (await deps.store.listOverrides({ decisionId, issueKey }))[0] ?? o;
 }
 
 /** Open reports from people who think a connected decision does not belong on their work. */
@@ -110,18 +111,24 @@ export interface GraphSource {
 
 export async function refreshIssue(deps: Deps, src: GraphSource, keyOrId: string): Promise<{ key: string; edges: Edge[] } | null> {
   const r = await src.issueEdges(keyOrId);
-  if (!r) return null;
+  if (!r) {
+    // A deleted or inaccessible neighbour must not keep supplying its old page links.
+    if (/^[A-Z][A-Z0-9_]+-\d+$/.test(keyOrId)) await deps.store.replaceEdgesFrom(issueNode(keyOrId), [], deps.now().toISOString());
+    return null;
+  }
   await deps.store.replaceEdgesFrom(issueNode(r.key), r.edges, deps.now().toISOString());
   return r;
 }
 
-/** Refresh an issue and the issues it links to, so a two-step path is current. Used before showing the panel. */
+/** Refresh an issue and the issues it links to, so every two-step path is current. */
 export async function refreshNeighbourhood(deps: Deps, src: GraphSource, key: string): Promise<void> {
   const r = await refreshIssue(deps, src, key);
   if (!r) return;
   const policy = await graphPolicy(deps);
-  const next = nextIssueNodes(r.edges, policy).slice(0, 10).map((n) => n.slice(6));
-  await Promise.all(next.map((k) => refreshIssue(deps, src, k)));
+  const next = policy.maxHops > 1 ? nextIssueNodes(r.edges, policy).map((n) => n.slice(6)) : [];
+  for (let start = 0; start < next.length; start += 10) {
+    await Promise.all(next.slice(start, start + 10).map((k) => refreshIssue(deps, src, k)));
+  }
 }
 
 /**
@@ -133,7 +140,7 @@ export async function sweep(deps: Deps, src: GraphSource, opts: { days: number; 
   let failed = 0;
   for (const k of keys) {
     try {
-      await refreshIssue(deps, src, k);
+      await refreshNeighbourhood(deps, src, k);
     } catch (e) {
       failed += 1;
       console.warn(`graph sweep: ${k} failed: ${(e as Error).message}`);

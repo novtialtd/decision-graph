@@ -365,7 +365,8 @@ describe('#8 an exception covers what the owner saw', () => {
 
 describe('#9 missing receipts are detected', () => {
   const setup = async () => {
-    const jira = { ...install(), anchor: auditAnchor(shared) };
+    const installed = install();
+    const jira = { ...installed, anchor: auditAnchor(installed.local, shared) };
     await createDecision(jira, draft, OWNER);
     for (let i = 0; i < 5; i++) await runCheck(jira, action({}, { key: `PAY-${i + 1}`, summary: 'fine' }));
     return jira;
@@ -390,8 +391,8 @@ describe('#9 missing receipts are detected', () => {
     expect((await verifyAuditTrail(jira)).brokenAt).toBe(1);
   });
   it('the anchor only moves forward', async () => {
-    await setup();
-    const a = auditAnchor(shared);
+    const jira = await setup();
+    const a = auditAnchor(jira.local, shared);
     const head = await a.read();
     await a.advance({ sequence: 2, hash: 'older' });
     expect(await a.read()).toEqual(head);

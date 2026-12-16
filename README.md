@@ -82,8 +82,8 @@ Design choices:
 - **Runs on Atlassian.** No egress and no external servers. Receipts, conflicts and links are in Forge SQL. Decisions, exceptions, link confirmations and settings are in Jira app properties, readable only by the app, so the Jira and Confluence installations share them; each keeps a copy in its own SQL.
 - **Identity from the Forge context only.** Ownership checks can't be spoofed from the UI.
 - **Agents can draft decisions but never accept them.** A human owner always confirms.
-- **Concurrency.** Decision updates use optimistic versioning. Receipt sequence collisions retry with random waits. Shared records are merged, so one overwritten by a simultaneous write is put back by the installation that wrote it. Supersession rolls back if the old decision changed underneath.
-- **Self-healing schema.** Migrations run on install, hourly, and on first use if a table is missing.
+- **Concurrency.** Decision and conflict updates use optimistic versioning. Conflicting attempts merge and retry, retaining everyone who tried the work. Receipt sequence collisions retry with random waits; queued receipts are deduplicated by ID. The audit head advances atomically in a separate SQL table, preserving the former shared-property anchor on upgrade. Shared records are merged, so one overwritten by a simultaneous write is put back by the installation that wrote it. Supersession rolls back if the old decision changed underneath.
+- **Self-healing schema.** Migrations run on install, hourly, and on first use if a table or column is missing.
 - **A verdict never depends on recording it.** If a receipt can't be written, the check is queued and recorded later; a block stays a block.
 - **Failure mode.** If the check itself can't run, transitions are allowed by default (`FAIL_MODE=open`). Set `forge variables set FAIL_MODE closed` to block instead.
 
@@ -93,7 +93,7 @@ Prerequisites: Node 22+, Forge CLI (`npm i -g @forge/cli`), an Atlassian develop
 
 ```bash
 npm install
-npm run check            # typecheck + 151 unit tests
+npm run check            # typecheck + 196 unit tests
 npm run lint:manifest    # offline manifest schema check
 
 forge login

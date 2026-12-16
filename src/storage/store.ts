@@ -8,6 +8,8 @@ export type ConflictStatus = 'open' | 'upheld' | 'excepted' | 'superseded' | 'wi
 /** A conflict waiting for, or resolved by, the decision owner. */
 export interface Conflict {
   id: string;
+  /** Optimistic concurrency token. Rows created before versioning have version 0. */
+  version?: number;
   decisionId: string;
   issueKey?: string;
   projectKey: string;
@@ -52,14 +54,15 @@ export interface Store {
   insertException(e: DecisionException): Promise<void>;
 
   latestReceipt(): Promise<Receipt | null>;
+  getReceipt(id: string): Promise<Receipt | null>;
   /** Fails with CONFLICT if the sequence is already taken (concurrent writer). */
   insertReceipt(r: Receipt): Promise<void>;
   listReceipts(opts: { fromSequence?: number; limit: number; issueKey?: string }): Promise<Receipt[]>;
 
   insertConflict(c: Conflict): Promise<void>;
   getConflict(id: string): Promise<Conflict | null>;
-  /** Fails with CONFLICT if the stored status is no longer `expectedStatus`. */
-  updateConflict(c: Conflict, expectedStatus: ConflictStatus): Promise<void>;
+  /** Fails with CONFLICT if the status or version changed; the saved version increments by one. */
+  updateConflict(c: Conflict, expectedStatus: ConflictStatus, expectedVersion: number): Promise<void>;
   listConflicts(filter: { status?: ConflictStatus; ownerDecisionIds?: string[]; issueKey?: string; limit: number; offset?: number }): Promise<Conflict[]>;
 
   getSetting(key: string): Promise<string | null>;

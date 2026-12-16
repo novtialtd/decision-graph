@@ -5,6 +5,7 @@ import type { Decision, DecisionException } from '../domain/types';
 import type { Receipt } from '../domain/receipt';
 import type { Edge, PathOverride } from '../domain/graph';
 import type { Conflict, DecisionFilter, Store } from './store';
+import type { AuditHead } from '../services/context';
 
 /**
  * Forge SQL store. Each table keeps the full record as JSON in `body`, plus the
@@ -95,6 +96,15 @@ const MIGRATIONS: [string, string][] = [
       body LONGTEXT NOT NULL,
       PRIMARY KEY (decision_id, issue_key),
       INDEX idx_overrides_issue (issue_key)
+    )`,
+  ],
+  ['v008_conflict_versions', 'ALTER TABLE conflicts ADD COLUMN version INT NOT NULL DEFAULT 0'],
+  [
+    'v009_audit_head',
+    `CREATE TABLE IF NOT EXISTS audit_head (
+      id INT PRIMARY KEY,
+      sequence BIGINT NOT NULL,
+      hash VARCHAR(64) NOT NULL
     )`,
   ],
 ];
@@ -215,6 +225,28 @@ export class SqlStore implements Store {
     return parse<Receipt>(res.rows)[0] ?? null;
   }
 
+  async getReceipt(id: string): Promise<Receipt | null> {
+    const res = await sql.prepare<BodyRow>('SELECT body FROM receipts WHERE id = ?').bindParams(id).execute();
+    return parse<Receipt>(res.rows)[0] ?? null;
+  }
+
+  async readAuditHead(): Promise<AuditHead | null> {
+    const res = await sql.executeRaw<{ sequence: number | string; hash: string }>('SELECT sequence, hash FROM audit_head WHERE id = 1');
+    const row = res.rows[0];
+    if (!row) return null;
+    const sequence = Number(row.sequence);
+    if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('Invalid audit anchor sequence.');
+    return { sequence, hash: row.hash };
+  }
+
+  async advanceAuditHead(head: AuditHead): Promise<void> {
+    // One atomic statement: a delayed older writer cannot move the anchor backwards.
+    await sql.prepare(
+      'INSERT INTO audit_head (id, sequence, hash) VALUES (1, ?, ?) ON DUPLICATE KEY UPDATE ' +
+      'hash = IF(VALUES(sequence) > sequence, VALUES(hash), hash), sequence = GREATEST(sequence, VALUES(sequence))',
+    ).bindParams(head.sequence, head.hash).execute();
+  }
+
   async insertReceipt(r: Receipt): Promise<void> {
     try {
       await sql
@@ -245,8 +277,8 @@ export class SqlStore implements Store {
 
   async insertConflict(c: Conflict): Promise<void> {
     await sql
-      .prepare('INSERT INTO conflicts (id, decision_id, issue_key, status, created_at, body) VALUES (?, ?, ?, ?, ?, ?)')
-      .bindParams(c.id, c.decisionId, c.issueKey ?? null, c.status, c.createdAt, JSON.stringify(c))
+      .prepare('INSERT INTO conflicts (id, decision_id, issue_key, status, created_at, version, body) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bindParams(c.id, c.decisionId, c.issueKey ?? null, c.status, c.createdAt, c.version ?? 0, JSON.stringify(c))
       .execute();
   }
 
@@ -255,16 +287,16 @@ export class SqlStore implements Store {
     return parse<Conflict>(res.rows)[0] ?? null;
   }
 
-  async updateConflict(c: Conflict, expectedStatus: Conflict['status']): Promise<void> {
+  async updateConflict(c: Conflict, expectedStatus: Conflict['status'], expectedVersion: number): Promise<void> {
     const res = await sql
-      .prepare<import('@forge/sql').UpdateQueryResponse>('UPDATE conflicts SET status = ?, body = ? WHERE id = ? AND status = ?')
-      .bindParams(c.status, JSON.stringify(c), c.id, expectedStatus)
+      .prepare<import('@forge/sql').UpdateQueryResponse>('UPDATE conflicts SET status = ?, body = ?, version = ? WHERE id = ? AND status = ? AND version = ?')
+      .bindParams(c.status, JSON.stringify({ ...c, version: expectedVersion + 1 }), expectedVersion + 1, c.id, expectedStatus, expectedVersion)
       .execute();
     if (res.rows.affectedRows > 0) return;
-    // MySQL reports 0 both for "no such row" and for "nothing changed".
     const cur = await this.getConflict(c.id);
     if (!cur) throw new DomainError('Conflict not found.', 'NOT_FOUND');
     if (cur.status !== expectedStatus) throw new DomainError('This conflict is already resolved.', 'CONFLICT');
+    throw new DomainError('This conflict changed. Reload and try again.', 'CONFLICT');
   }
 
   async getSetting(key: string): Promise<string | null> {
@@ -349,7 +381,9 @@ export class SqlStore implements Store {
 
   async putOverride(o: PathOverride): Promise<void> {
     await sql
-      .prepare('INSERT INTO path_overrides (decision_id, issue_key, state, body) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE state = VALUES(state), body = VALUES(body)')
+      .prepare('INSERT INTO path_overrides (decision_id, issue_key, state, body) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE ' +
+        "body = IF(VALUES(state) = 'reported' AND state <> 'reported', body, VALUES(body)), " +
+        "state = IF(VALUES(state) = 'reported' AND state <> 'reported', state, VALUES(state))")
       .bindParams(o.decisionId, o.issueKey, o.state, JSON.stringify(o))
       .execute();
   }

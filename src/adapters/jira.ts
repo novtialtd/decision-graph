@@ -74,13 +74,14 @@ export function normaliseModifiedFields(modified: Record<string, unknown> | unde
 
 const statusCache = new Map<string, string>();
 
-export async function statusName(statusId: string): Promise<string | undefined> {
+export async function statusName(statusId: string): Promise<string> {
   const cached = statusCache.get(statusId);
   if (cached) return cached;
   const res = await api.asApp().requestJira(route`/rest/api/3/status/${statusId}`, { headers: { Accept: 'application/json' } });
-  if (!res.ok) return undefined;
+  if (!res.ok) throw new JiraError(`Could not read transition status (HTTP ${res.status}).`, res.status);
   const name = ((await res.json()) as { name?: string }).name;
-  if (name) statusCache.set(statusId, name);
+  if (!name) throw new JiraError('Jira did not return a transition status name.', 502);
+  statusCache.set(statusId, name);
   return name;
 }
 
@@ -133,6 +134,23 @@ export async function browsableProjects(keys: string[]): Promise<Set<string>> {
     }
   }
   return out;
+}
+
+/** Issue reads as the caller respect both project permissions and issue security levels. */
+export async function browsableIssues(keys: string[]): Promise<Set<string>> {
+  const visible = new Set<string>();
+  const unique = [...new Set(keys)];
+  for (let i = 0; i < unique.length; i += 10) {
+    await Promise.all(unique.slice(i, i + 10).map(async (key) => {
+      try {
+        const res = await api.asUser().requestJira(route`/rest/api/3/issue/${key}?fields=summary`, { headers: { Accept: 'application/json' } });
+        if (res.ok) visible.add(key);
+      } catch (e) {
+        console.warn(`Could not check issue access: ${(e as Error).message}`);
+      }
+    }));
+  }
+  return visible;
 }
 
 /** True when the current user is a Jira administrator. False if that cannot be confirmed. */

@@ -24,6 +24,7 @@ interface PanelData {
   result: CheckResult;
   applicable: Decision[];
   conflicts: Conflict[];
+  conflictActions: Record<string, { uphold: boolean; grantException: boolean; withdraw: boolean; needsIndependentApproval: boolean }>;
   exceptions: DecisionException[];
   overrides: PathOverride[];
   ownerTeams: Record<string, TeamRef[]>;
@@ -71,11 +72,11 @@ function LinkControls({ v, issueKey, me, override, onChange }: { v: Violation; i
   );
 }
 
-function ConflictCard({ c, d, me, onChange }: { c: Conflict; d?: Decision; me: string; onChange: () => void }) {
+function ConflictCard({ c, d, actions, onChange }: { c: Conflict; d?: Decision; actions?: PanelData['conflictActions'][string]; onChange: () => void }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const isOwner = d?.ownerAccountId === me;
+  const canResolve = actions?.uphold || actions?.grantException;
 
   async function act(fn: string, payload: Record<string, unknown>) {
     setBusy(true);
@@ -101,31 +102,33 @@ function ConflictCard({ c, d, me, onChange }: { c: Conflict; d?: Decision; me: s
         {c.status === 'open' ? (
           <Stack space="space.100">
             <TextArea
-              placeholder={isOwner ? 'Note to the team (required to grant an exception)' : 'Why is an exception needed?'}
+              placeholder={canResolve ? 'Note to the team (required to grant an exception)' : 'Why is an exception needed?'}
               value={note}
               onChange={(e) => setNote(e.target.value)}
             />
             <ButtonGroup>
-              {isOwner ? (
-                <>
-                  <Button appearance="primary" isDisabled={busy} onClick={() => act('resolveConflict', { conflictId: c.id, resolution: 'uphold', note })}>
-                    Uphold decision
-                  </Button>
-                  <Button isDisabled={busy || !note.trim()} onClick={() => act('resolveConflict', { conflictId: c.id, resolution: 'grant_exception', note })}>
-                    Grant exception for this issue
-                  </Button>
-                </>
-              ) : (
+              {actions?.uphold ? (
+                <Button appearance="primary" isDisabled={busy} onClick={() => act('resolveConflict', { conflictId: c.id, resolution: 'uphold', note })}>
+                  Uphold decision
+                </Button>
+              ) : null}
+              {actions?.grantException ? (
+                <Button isDisabled={busy || !note.trim()} onClick={() => act('resolveConflict', { conflictId: c.id, resolution: 'grant_exception', note })}>
+                  Grant exception for this issue
+                </Button>
+              ) : null}
+              {!canResolve ? (
                 <Button appearance="primary" isDisabled={busy || !note.trim()} onClick={() => act('requestException', { conflictId: c.id, note })}>
                   Ask owner for an exception
                 </Button>
-              )}
-              {c.actorAccountId === me || isOwner ? (
+              ) : null}
+              {actions?.withdraw ? (
                 <Button appearance="subtle" isDisabled={busy} onClick={() => act('resolveConflict', { conflictId: c.id, resolution: 'withdraw', note })}>
                   I changed the plan
                 </Button>
               ) : null}
             </ButtonGroup>
+            {actions?.needsIndependentApproval && !actions.grantException ? <Text size="small">An independent Jira administrator must grant this exception.</Text> : null}
           </Stack>
         ) : null}
       </Stack>
@@ -225,7 +228,7 @@ function App() {
 
       {open.length ? <Heading size="xsmall">Waiting on the owner</Heading> : null}
       {open.map((c) => (
-        <ConflictCard key={c.id} c={c} d={byId.get(c.decisionId)} me={data.me} onChange={reload} />
+        <ConflictCard key={c.id} c={c} d={byId.get(c.decisionId)} actions={data.conflictActions[c.id]} onChange={reload} />
       ))}
 
       {data.applicable.length ? <Heading size="xsmall">Decisions that apply</Heading> : null}

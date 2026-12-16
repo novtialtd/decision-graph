@@ -2,7 +2,7 @@ import { Queue } from '@forge/events';
 import { summarise } from '../domain/engine';
 import type { CheckResult, ProposedAction } from '../domain/types';
 import { fetchWorkItem, normaliseModifiedFields, requiredFieldIds, statusName, forgeGraphSource, jiraNotifier, accountInfo, classifyActor } from '../adapters/jira';
-import { refreshIssue, sweep } from '../services/graph';
+import { refreshNeighbourhood, sweep } from '../services/graph';
 import { evaluate } from '../services/checks';
 import { notifyCreated, recordOrQueue } from '../services/agent-outbox';
 import { jiraAppProperties } from '../adapters/app-properties';
@@ -18,6 +18,7 @@ async function record(action: ProposedAction, result: CheckResult, graphAt: stri
 
 interface ValidatorArgs {
   issue: { key: string };
+  user?: { accountId?: string };
   transition: { from?: { id: string }; to: { id: string } };
   modifiedFields?: Record<string, unknown>;
 }
@@ -26,7 +27,7 @@ interface ValidatorArgs {
  * jira:workflowValidator. Blocks a transition that breaks an accepted decision.
  * Runs on every transition it is attached to, so it fetches only the fields the decisions need.
  */
-export async function validateTransition(args: ValidatorArgs, context?: { accountId?: string }): Promise<{ result: boolean; errorMessage?: string }> {
+export async function validateTransition(args: ValidatorArgs): Promise<{ result: boolean; errorMessage?: string }> {
   let action: ProposedAction;
   let checked: { result: CheckResult; graphAt: string | null };
   try {
@@ -35,8 +36,9 @@ export async function validateTransition(args: ValidatorArgs, context?: { accoun
     if (decisions.length === 0) return { result: true };
     const toStatus = await statusName(args.transition.to.id);
     const item = await fetchWorkItem(args.issue.key, requiredFieldIds(decisions), 'app', normaliseModifiedFields(args.modifiedFields));
-    const who = classifyActor(await accountInfo(context?.accountId));
-    action = { type: 'transition', ...who, actorAccountId: context?.accountId, toStatus, item };
+    const accountId = args.user?.accountId;
+    const who = classifyActor(await accountInfo(accountId));
+    action = { type: 'transition', ...who, actorAccountId: accountId, toStatus, item };
     checked = await evaluate(d, action, decisions);
   } catch (e) {
     console.error('validateTransition failed', e);
@@ -64,7 +66,7 @@ export async function onIssueEvent(event: IssueEvent): Promise<void> {
   const isCreate = event.eventType === 'avi:jira:created:issue';
   // Keep the graph current for this issue on every create or edit (parent and links may have changed).
   try {
-    await refreshIssue(deps(), forgeGraphSource, event.issue.key);
+    await refreshNeighbourhood(deps(), forgeGraphSource, event.issue.key);
   } catch (e) {
     console.warn(`graph refresh failed for ${event.issue?.key}: ${(e as Error).message}`);
   }
@@ -99,7 +101,7 @@ export async function onIssueLinkEvent(event: IssueLinkEvent): Promise<void> {
     .filter((x) => /^\d+$/.test(x));
   for (const id of ids) {
     try {
-      await refreshIssue(deps(), forgeGraphSource, id);
+      await refreshNeighbourhood(deps(), forgeGraphSource, id);
     } catch (e) {
       console.warn(`graph refresh failed for issue id ${id}: ${(e as Error).message}`);
     }
