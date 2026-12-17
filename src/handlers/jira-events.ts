@@ -56,7 +56,10 @@ export async function validateTransition(args: ValidatorArgs): Promise<{ result:
   }
   // The verdict is settled: nothing below may turn a block into an allow.
   await record(action, checked.result, checked.graphAt);
-  return checked.result.verdict === 'block' ? { result: false, errorMessage: summarise(checked.result).slice(0, 900) } : { result: true };
+  // Validators do not establish access to connected issues or pages. Keep their
+  // paths in the stored receipt, and omit them from the transition error.
+  const shown = { ...checked.result, violations: checked.result.violations.map(({ path: _path, ...v }) => v) };
+  return checked.result.verdict === 'block' ? { result: false, errorMessage: summarise(shown).slice(0, 900) } : { result: true };
 }
 
 interface IssueEvent {

@@ -1,4 +1,6 @@
 import { DomainError } from '../domain/lifecycle';
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '../domain/receipt';
 import type { PathOverride } from '../domain/graph';
 import type { Decision, DecisionException } from '../domain/types';
 import { byteLength, mapLimit, readShared, SharedMap, type SharedProperties } from './shared-map';
@@ -24,9 +26,11 @@ export const SETTINGS_KEY = 'dg-settings';
 export const LEGACY_DECISION_PREFIX = 'dg-decision-';
 export const LEGACY_TRIAL_PREFIX = 'dg-trial-';
 /** Local setting: which shared revision the local copy holds. */
-export const LOCAL_REV_SETTING = 'shared_rev_v3';
+export const LOCAL_REV_SETTING = 'shared_rev_v4';
+const PREVIOUS_OVERRIDE_REV_SETTING = 'shared_rev_v3';
 const PREVIOUS_LOCAL_REV_SETTING = 'shared_rev_v2';
 const SETTINGS_SHARED_SETTING = 'shared_settings_uploaded';
+const PENDING_EXCEPTIONS_SETTING = 'shared_exceptions_pending';
 
 /** Site-wide settings, the same in every installation. */
 export const SHARED_SETTINGS = ['teamworkGraph.enabled', 'approvals.independent', 'graph.strongIssueLinks'];
@@ -35,6 +39,8 @@ const MAX_DECISION_BYTES = 20_000;
 
 const isDecision = (d: unknown): d is Decision => !!d && typeof d === 'object' && typeof (d as Decision).id === 'string';
 const overrideId = (o: PathOverride) => `${o.decisionId}|${o.issueKey}`;
+/** SQL setting keys are limited to 64 characters, including for externally supplied ids. */
+const exceptionPublicationKey = (id: string) => `shared_exc_${createHash('sha256').update(id).digest('hex').slice(0, 48)}`;
 
 /** Higher version wins; a tie (two writers at once) is settled the same way everywhere. */
 export function newerDecision(a: Decision, b: Decision): boolean {
@@ -73,7 +79,7 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
   const decisions = new SharedMap<Decision>(shared, { prefix: DECISION_BUCKETS, buckets: 40, idOf: (d) => d.id, newer: newerDecision, whenFull: 'error' });
   // An exception still in force is never evicted; only expired ones make room.
   const inForce = (e: DecisionException) => !e.expiresAt || Date.parse(e.expiresAt) > Date.now();
-  const exceptions = new SharedMap<DecisionException>(shared, { prefix: 'dg-x-', buckets: 10, idOf: (e) => e.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest', keep: inForce });
+  const exceptions = new SharedMap<DecisionException>(shared, { prefix: 'dg-x-', buckets: 10, probes: 10, idOf: (e) => e.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest', keep: inForce });
   // Reports use different properties: a stale report writer cannot overwrite a bucket that
   // contains an owner's confirmation or exclusion, even before installations next merge.
   const ownerOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-oo-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
@@ -168,20 +174,52 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
 
     const sharedExc = await exceptions.readAll(keys);
     const localExc = new Map((await local.listExceptions({})).map((e) => [e.id, e]));
+    let pendingExceptions = false;
+    const confirmExceptions: string[] = [];
+    const publicationStates = new Map(await mapLimit([...sharedExc.keys()], 8, async (id) => [id, await local.getSetting(exceptionPublicationKey(id))] as const));
+    // If this sync stops midway, a later read must retry even if the shared revision is unchanged.
+    await local.setSetting(PENDING_EXCEPTIONS_SETTING, 'yes');
     for (const [id, e] of sharedExc) {
-      if (localExc.has(id)) continue;
+      const cached = localExc.get(id);
+      if (cached) {
+        const same = canonicalJson(cached) === canonicalJson(e);
+        if (same) {
+          if (publicationStates.get(id) !== 'confirmed') confirmExceptions.push(id);
+        } else {
+          await local.setSetting(exceptionPublicationKey(id), 'pending');
+        }
+        pendingExceptions ||= !same;
+        continue;
+      }
       // Another request may be syncing too; the row is the same either way.
       await local.insertException(e).catch(async (err: unknown) => {
         if (!(await local.listExceptions({ issueKey: e.issueKey })).some((x) => x.id === id)) throw err;
       });
+      confirmExceptions.push(id);
     }
-    // A full bucket drops its oldest entries, so only the newest are put back.
-    const newest = [...localExc.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 100);
-    for (const e of newest) {
+    // Repair every active approval, including older records lost by a previous layout or writer.
+    // Expired records remain in the local audit history and need no shared enforcement copy.
+    const active = [...localExc.values()].filter(inForce).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    for (const e of active) {
       if (sharedExc.has(e.id)) continue;
-      await exceptions.put(e);
-      pushed += 1;
+      // A legacy local-only grant must not permit work while another installation blocks it.
+      // Preserve the raw row, but make this state durable before attempting to publish it.
+      await local.setSetting(exceptionPublicationKey(e.id), 'pending');
+      try {
+        await exceptions.put(e);
+        confirmExceptions.push(e.id);
+      } catch (e) {
+        pendingExceptions = true;
+        console.warn(`An exception is pending shared publication: ${(e as Error).message}`);
+      }
     }
+    if (confirmExceptions.length) {
+      // An earlier put may have committed before its revision update failed. Invalidate readers
+      // before enabling any newly confirmed local copy, including those discovered on a retry.
+      await bumpRevision();
+      await mapLimit(confirmExceptions, 8, (id) => local.setSetting(exceptionPublicationKey(id), 'confirmed'));
+    }
+    await local.setSetting(PENDING_EXCEPTIONS_SETTING, pendingExceptions ? 'yes' : 'no');
 
     const sharedOv = await readSharedOverrides(keys);
     // The previous layout mixed reports and owner judgements. Move its records before
@@ -218,9 +256,9 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
       try {
         // 'none' marks a completed first sync of a site that has no decisions yet.
         const rev = (await readRevision()) || 'none';
-        if (mine !== rev) await sync(rev);
+        if (mine !== rev || await local.getSetting(PENDING_EXCEPTIONS_SETTING) === 'yes') await sync(rev);
       } catch (e) {
-        if (mine === null && await local.getSetting(PREVIOUS_LOCAL_REV_SETTING) === null) throw e; // never synced: the local copy cannot be trusted
+        if (mine === null && await local.getSetting(PREVIOUS_OVERRIDE_REV_SETTING) === null && await local.getSetting(PREVIOUS_LOCAL_REV_SETTING) === null) throw e; // never synced: the local copy cannot be trusted
         console.warn(`Using this installation's copy of the decisions: ${(e as Error).message}`);
       }
     })().finally(() => {
@@ -254,11 +292,25 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
     },
     async listExceptions(f) {
       await refresh();
-      return local.listExceptions(f);
+      const cached = await local.listExceptions(f);
+      const confirmed = await mapLimit(cached, 8, async (e) => await local.getSetting(exceptionPublicationKey(e.id)) === 'confirmed');
+      return cached.filter((_e, index) => confirmed[index]);
     },
     async insertException(e) {
-      await local.insertException(e);
-      await publish('an exception', () => exceptions.put(e));
+      const existing = await exceptions.get(e.id);
+      if (existing && canonicalJson(existing) !== canonicalJson(e)) throw new DomainError('An exception with this id already exists.', 'CONFLICT');
+      // A grant succeeds only after its enforcement copy is shared. Capacity and network
+      // failures propagate to the pending approval workflow without creating a local exception.
+      await exceptions.put(e);
+      await bumpRevision();
+      try {
+        await local.insertException(e);
+      } catch (err) {
+        // A retry after a committed write or a partial cache failure uses the same exception id.
+        const saved = (await local.listExceptions({ issueKey: e.issueKey })).find((x) => x.id === e.id);
+        if (!saved || canonicalJson(saved) !== canonicalJson(e)) throw err;
+      }
+      await local.setSetting(exceptionPublicationKey(e.id), 'confirmed');
     },
     async listOverrides(f) {
       await refresh();

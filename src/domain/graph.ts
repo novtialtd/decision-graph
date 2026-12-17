@@ -120,23 +120,37 @@ export function connectionsFor(
   return result;
 }
 
+/** Incoming graph edges together with any storage query limit. */
+export interface EdgeBatch {
+  edges: Edge[];
+  truncated: boolean;
+}
+
+export interface ReachingIssues {
+  paths: Map<string, string[]>;
+  truncated: boolean;
+}
+
 /**
- * The reverse of pagesReachable: which work items reach a page within maxHops over strong edges,
- * with the same readable path a forward search would give. Used for impact analysis.
- * `edgesTo(nodes)` returns edges whose `to` is one of the nodes.
+ * The reverse of pagesReachable, with the same readable paths a forward search would give.
+ * `edgesTo(nodes)` returns incoming edges and says whether storage stopped at its query limit.
+ * Both that limit and the node cap make the result incomplete.
  */
-export async function issuesReaching(
+export async function issuesReachingResult(
   pageId: string,
-  edgesTo: (nodes: string[]) => Promise<Edge[]>,
+  edgesTo: (nodes: string[]) => Promise<EdgeBatch>,
   policy: GraphPolicy = DEFAULT_POLICY,
   cap = REACH_CAP,
-): Promise<Map<string, string[]>> {
+): Promise<ReachingIssues> {
   const result = new Map<string, string[]>();
+  let truncated = false;
   // tails[node] = readable path from node onwards (excluding node itself)
   let frontier = new Map<string, string[]>([[pageNode(pageId), []]]);
   const seen = new Set(frontier.keys());
   for (let hop = 0; hop < policy.maxHops && frontier.size && result.size < cap; hop++) {
-    const edges = (await edgesTo([...frontier.keys()])).filter((e) => isStrong(e, policy) && isIssue(e.from));
+    const batch = await edgesTo([...frontier.keys()]);
+    truncated ||= batch.truncated;
+    const edges = batch.edges.filter((e) => isStrong(e, policy) && isIssue(e.from));
     edges.sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
     const next = new Map<string, string[]>();
     for (const e of edges) {
@@ -145,11 +159,24 @@ export async function issuesReaching(
       const tail = [stepLabel(e), ...(frontier.get(e.to) ?? [])];
       result.set(keyOf(e.from), [keyOf(e.from), ...tail]);
       next.set(e.from, tail);
-      if (result.size >= cap) break;
+      if (result.size >= cap) {
+        truncated = true;
+        break;
+      }
     }
     frontier = next;
   }
-  return result;
+  return { paths: result, truncated };
+}
+
+/** Compatibility helper for callers that already supply complete edge lists. */
+export async function issuesReaching(
+  pageId: string,
+  edgesTo: (nodes: string[]) => Promise<Edge[]>,
+  policy: GraphPolicy = DEFAULT_POLICY,
+  cap = REACH_CAP,
+): Promise<Map<string, string[]>> {
+  return (await issuesReachingResult(pageId, async (nodes) => ({ edges: await edgesTo(nodes), truncated: false }), policy, cap)).paths;
 }
 
 const STEP_KEY = /^(.*\s)?([A-Z][A-Z0-9_]*-\d+)$/;
@@ -159,9 +186,10 @@ export function pathIssueKeys(path: string[]): string[] {
   return path.flatMap((s) => STEP_KEY.exec(s)?.[2] ?? []);
 }
 
-/** The path with issues the viewer cannot open replaced, so a path never reveals them. */
+/** Hide restricted issues and omit page metadata until the caller's page access is verified. */
 export function redactPath(path: string[], visible: Set<string>): string[] {
   return path.map((s) => {
+    if (/^page(?:\s|$)/.test(s)) return 'decision page';
     const m = STEP_KEY.exec(s);
     return m && !visible.has(m[2]) ? `${m[1] ?? ''}an issue you cannot view` : s;
   });

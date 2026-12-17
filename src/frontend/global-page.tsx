@@ -102,11 +102,11 @@ function ReviewQueue({ me }: { me: string }) {
     void reload();
   };
   const resolve = async (c: Conflict, resolution: string) => {
-    const r = await call('resolveConflict', { conflictId: c.id, resolution, note: resolution === 'grant_exception' ? `Granted from review queue by ${me}` : undefined });
+    const r = await call<{ conflict: Conflict }>('resolveConflict', { conflictId: c.id, resolution, note: resolution === 'grant_exception' ? c.pendingGrant?.exception.reason ?? `Granted from review queue by ${me}` : undefined });
     if (r.ok) {
       setCardMsg(undefined);
       setMsg(undefined);
-      setNotice(resolution === 'grant_exception' ? `Exception granted for ${c.issueKey}. It can move on now.` : `${c.issueKey ?? 'Proposal'}: decision upheld.`);
+      setNotice(resolution === 'grant_exception' ? `Exception recorded for ${c.issueKey}.${r.data.conflict.status === 'open' ? ' New conflicting work still needs review.' : ''}` : `${c.issueKey ?? 'Proposal'}: decision upheld.`);
       void reload();
     } else {
       setCardMsg({ id: c.id, ok: false, text: r.error });
@@ -153,6 +153,7 @@ function ReviewQueue({ me }: { me: string }) {
               <Text size="small">{new Date(c.createdAt).toLocaleString()}</Text>
             </Inline>
             {c.requestNote ? <RequestNote label="Request" note={c.requestNote} /> : null}
+            {c.pendingGrant ? <Text size="small">An exception approval is being recorded. Its approver can retry to finish.</Text> : null}
             {c.issueKey ? null : (
               <Text size="small" color="color.text.subtle">
                 This plan has no Jira issue yet. Exceptions are granted per issue: create the issue, then check the plan again with its key.
@@ -160,7 +161,7 @@ function ReviewQueue({ me }: { me: string }) {
             )}
             <Inline space="space.100">
               {queue?.conflictActions[c.id]?.uphold ? <Button appearance="primary" onClick={() => resolve(c, 'uphold')}>Uphold</Button> : null}
-              {queue?.conflictActions[c.id]?.grantException ? <Button onClick={() => resolve(c, 'grant_exception')}>Grant exception</Button> : null}
+              {queue?.conflictActions[c.id]?.grantException ? <Button onClick={() => resolve(c, 'grant_exception')}>{c.pendingGrant ? 'Finish recording exception' : 'Grant exception'}</Button> : null}
               {queue?.conflictActions[c.id]?.supersede ? (
                 <Button appearance="subtle" onClick={() => startSupersede(c.decisionId)}>
                   Supersede decision…
@@ -369,7 +370,7 @@ function Evidence() {
             caption="Approvals"
             head={{ cells: ['Work', 'Decision', 'Outcome', 'Raised by', 'Resolved by', 'When'].map((c) => ({ key: c, content: c })) }}
             rows={report.approvals.map((a) => ({
-              key: a.conflictId,
+              key: a.approvalId,
               cells: [
                 { key: 'w', content: <Text>{a.issueKey}</Text> },
                 { key: 'd', content: <Text>{a.decision}</Text> },

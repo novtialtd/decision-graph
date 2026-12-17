@@ -5,6 +5,7 @@ import type { CheckResult, Covered, Decision, ProposedAction, Violation } from '
 import type { Conflict } from '../storage/store';
 import type { Deps } from './context';
 import { connectionsForItem } from './graph';
+import { conflictAliasSetting, loadConflict, reconcileOpenConflicts } from './conflict-groups';
 
 export interface CheckOutcome {
   result: CheckResult;
@@ -121,7 +122,7 @@ async function addAttempt(deps: Deps, c: Conflict, action: ProposedAction, vs: V
   throw new DomainError('This conflict is changing frequently. Try again.', 'CONFLICT');
 }
 
-export const conflictAliasKey = (id: string) => `conflict_alias_${id}`;
+export const conflictAliasKey = conflictAliasSetting;
 
 /**
  * Open one conflict per violated decision per work item. An existing conflict with the same
@@ -141,7 +142,7 @@ async function openConflicts(
   const byDecision = new Map<string, Violation[]>();
   for (const v of violations) byDecision.set(v.decisionId, [...(byDecision.get(v.decisionId) ?? []), v]);
 
-  const existing = action.item.key
+  const existing = action.item.key && status === 'shadow'
     ? await deps.store.listConflicts({ status, issueKey: action.item.key, limit: 100 })
     : [];
 
@@ -150,12 +151,14 @@ async function openConflicts(
   for (const [decisionId, vs] of byDecision) {
     // An imported agent check may already have been recorded by another reader.
     const told = fixedIds[decisionId];
-    const already = told ? await deps.store.getConflict(told) : null;
+    const already = told ? await loadConflict(deps.store, told) : null;
     if (already) {
       out.push(already);
       continue;
     }
-    const open = existing.find((c) => c.decisionId === decisionId);
+    const open = action.item.key && status === 'open'
+      ? await reconcileOpenConflicts(deps.store, decisionId, action.item.key)
+      : existing.find((c) => c.decisionId === decisionId);
     if (open) {
       // An agent was already told the id it chose; point that id at the conflict being reused.
       if (told && told !== open.id) await deps.store.setSetting(conflictAliasKey(told), open.id);
@@ -183,7 +186,7 @@ async function openConflicts(
     } catch (e) {
       if (!(e instanceof DomainError && e.code === 'CONFLICT')) throw e;
       // Two readers importing the same agent check: the other one inserted it first.
-      const won = told ? await deps.store.getConflict(told) : null;
+      const won = told ? await loadConflict(deps.store, told) : null;
       if (won) {
         out.push(won);
         continue;
@@ -191,7 +194,7 @@ async function openConflicts(
       // A simultaneous check opened the conflict first: join it, so everyone who tried is recorded
       // and independent approval still applies to all of them.
       const raced = status === 'open' && c.issueKey
-        ? (await deps.store.listConflicts({ status: 'open', issueKey: c.issueKey, limit: 100 })).find((x) => x.decisionId === decisionId)
+        ? await reconcileOpenConflicts(deps.store, decisionId, c.issueKey)
         : undefined;
       if (!raced) throw e;
       if (told && told !== raced.id) await deps.store.setSetting(conflictAliasKey(told), raced.id);

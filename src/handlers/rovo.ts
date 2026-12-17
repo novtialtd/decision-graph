@@ -2,7 +2,7 @@ import { summarise } from '../domain/engine';
 import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { ActorType, ProposedAction, WorkItem } from '../domain/types';
-import { fetchWorkItem, forgeGraphSource, jiraNotifier, requiredFieldIds, withVisiblePaths } from '../adapters/jira';
+import { fetchWorkItem, forgeGraphSource, jiraNotifier, requiredFieldIds, withVisibleCheckResult } from '../adapters/jira';
 import { refreshNeighbourhood } from '../services/graph';
 import { checkForAgent, requestExceptionForAgent } from '../services/agent-outbox';
 import { jiraAppProperties } from '../adapters/app-properties';
@@ -85,8 +85,8 @@ function checkPlan(actorType: ActorType) {
       const inJira = runsInJira(ctx) ? { notify: jiraNotifier } : undefined;
       const checked = await checkForAgent(d, jiraAppProperties, action, { accepted: decisions, linksFresh, inJira });
       // The answer goes back to the user: never name connected issues they cannot open.
-      const violations = await withVisiblePaths(checked.result.violations);
-      return { ...checked, result: { ...checked.result, violations }, issueKey };
+      const result = await withVisibleCheckResult(checked.result);
+      return { ...checked, result, issueKey };
     });
     return render(r, (o) => {
       const res = o.result;

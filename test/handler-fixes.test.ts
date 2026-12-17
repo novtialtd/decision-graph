@@ -146,4 +146,30 @@ describe('independent administrator approval', () => {
     expect((await invoke('reviewQueue', {}, 'independent-admin')).data.conflicts).toEqual([]);
     expect((await invoke('reviewQueue')).data.conflictActions['conflict-1'].grantException).toBe(true);
   });
+
+  it('offers only the original owner approver a retry while a grant is pending', async () => {
+    await store.insertConflict(conflict({ raisedBy: [OWNER], pendingGrant: {
+      exception: { id: 'grant-1', decisionId: 'd-card', issueKey: 'PAY-1', grantedByAccountId: OWNER, reason: 'Previously approved', createdAt: NOW.toISOString() },
+      participants: ['developer'],
+    } }));
+    const response = await invoke('reviewQueue');
+    expect(response.data.conflictActions['conflict-1']).toMatchObject({ grantException: true, uphold: false, withdraw: false, supersede: false });
+    h.admin = true;
+    const unrelated = await invoke('reviewQueue', {}, 'unrelated-admin');
+    expect(unrelated.data.conflictActions['conflict-1']?.grantException ?? false).toBe(false);
+    expect(unrelated.data.conflictActions['conflict-1']?.uphold ?? false).toBe(false);
+    expect(unrelated.data.conflictActions['conflict-1']?.withdraw ?? false).toBe(false);
+    expect(unrelated.data.conflictActions['conflict-1']?.supersede ?? false).toBe(false);
+  });
+
+  it('keeps a pending administrator retry available after a later attempt', async () => {
+    h.admin = true;
+    await store.insertConflict(conflict({ actorAccountId: OWNER, raisedBy: ['independent-admin'], pendingGrant: {
+      exception: { id: 'grant-1', decisionId: 'd-card', issueKey: 'PAY-1', grantedByAccountId: 'independent-admin', reason: 'Independent approval', createdAt: NOW.toISOString() },
+      participants: [OWNER],
+    } }));
+    const response = await invoke('reviewQueue', {}, 'independent-admin');
+    expect(response.data.conflicts.map((c: Conflict) => c.id)).toEqual(['conflict-1']);
+    expect(response.data.conflictActions['conflict-1']).toMatchObject({ grantException: true, uphold: false, withdraw: false, supersede: false });
+  });
 });

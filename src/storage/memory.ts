@@ -1,6 +1,7 @@
 import { DomainError } from '../domain/lifecycle';
 import type { Decision, DecisionException } from '../domain/types';
 import type { Receipt } from '../domain/receipt';
+import { canonicalJson } from '../domain/receipt';
 import type { Edge, PathOverride } from '../domain/graph';
 import type { Conflict, DecisionFilter, Store } from './store';
 import type { AuditHead } from '../services/context';
@@ -16,6 +17,8 @@ export class MemoryStore implements Store {
   edges: Edge[] = [];
   overrides: PathOverride[] = [];
   auditHead: AuditHead | null = null;
+  /** Mirrors SQL's unique open_key; old rows inserted directly into conflicts have no claim. */
+  private conflictReservations = new Map<string, string>();
 
   async replaceEdgesFrom(from: string, edges: Edge[]) {
     if (edges.some((e) => e.from !== from)) throw new DomainError('Edge does not start at the replaced node.', 'INVALID');
@@ -26,8 +29,12 @@ export class MemoryStore implements Store {
     return this.edges.filter((e) => set.has(e.from)).map(clone);
   }
   async listEdgesTo(nodes: string[]) {
+    return (await this.listEdgesToResult(nodes)).edges;
+  }
+  async listEdgesToResult(nodes: string[]) {
     const set = new Set(nodes);
-    return this.edges.filter((e) => set.has(e.to)).map(clone);
+    const edges = this.edges.filter((e) => set.has(e.to));
+    return { edges: edges.slice(0, 2000).map(clone), truncated: edges.length > 2000 };
   }
   async listOverrides(f: { issueKey?: string; decisionId?: string }) {
     return this.overrides.filter((o) => (!f.issueKey || o.issueKey === f.issueKey) && (!f.decisionId || o.decisionId === f.decisionId)).map(clone);
@@ -80,7 +87,11 @@ export class MemoryStore implements Store {
       .map(clone);
   }
   async insertException(e: DecisionException) {
-    if (this.exceptions.some((x) => x.id === e.id)) throw new Error("Duplicate entry for key 'PRIMARY'");
+    const existing = this.exceptions.find((x) => x.id === e.id);
+    if (existing) {
+      if (canonicalJson(existing) === canonicalJson(e)) return;
+      throw new DomainError('This exception id already belongs to another grant.', 'CONFLICT');
+    }
     this.exceptions.push(clone(e));
   }
 
@@ -118,16 +129,30 @@ export class MemoryStore implements Store {
       throw new DomainError('An open conflict already exists for this decision and issue.', 'CONFLICT');
     }
     this.conflicts.set(c.id, clone(c));
+    if (k) this.conflictReservations.set(k, c.id);
   }
   async getConflict(id: string) {
     const c = this.conflicts.get(id);
     return c ? clone(c) : null;
+  }
+  async getConflictReservation(decisionId: string, issueKey: string) {
+    const id = this.conflictReservations.get(`${decisionId}|${issueKey}`);
+    return id ? this.getConflict(id) : null;
   }
   async updateConflict(c: Conflict, expectedStatus: Conflict['status'], expectedVersion: number) {
     const cur = this.conflicts.get(c.id);
     if (!cur) throw new DomainError('Conflict not found.', 'NOT_FOUND');
     if (cur.status !== expectedStatus) throw new DomainError('This conflict is already resolved.', 'CONFLICT');
     if ((cur.version ?? 0) !== expectedVersion) throw new DomainError('This conflict changed. Reload and try again.', 'CONFLICT');
+    const key = `${c.decisionId}|${c.issueKey}`;
+    if (c.status === 'open' && c.issueKey) {
+      const reserved = this.conflictReservations.get(key);
+      if (reserved && reserved !== c.id) throw new DomainError('Another open conflict holds this issue reservation.', 'CONFLICT');
+      this.conflictReservations.set(key, c.id);
+    } else {
+      const oldKey = `${cur.decisionId}|${cur.issueKey}`;
+      if (this.conflictReservations.get(oldKey) === c.id) this.conflictReservations.delete(oldKey);
+    }
     this.conflicts.set(c.id, clone({ ...c, version: expectedVersion + 1 }));
   }
   async listConflicts(f: { status?: Conflict['status']; ownerDecisionIds?: string[]; issueKey?: string; limit: number; offset?: number }) {

@@ -37,13 +37,14 @@ export function OwnerActions({ d, me, isAdmin = false, onChange, onSupersede }: 
 export function ImpactList({ report }: { report: ImpactResult }) {
   const open = report.affected.filter((a) => !a.waived);
   const waived = report.affected.length - open.length;
+  const incomplete = report.truncated || report.graphStale;
   const head = `${open.length} open issue${open.length === 1 ? '' : 's'} contradict${open.length === 1 ? 's' : ''} this decision`;
   return (
     <Stack space="space.100">
-      <SectionMessage appearance={open.length ? 'warning' : 'success'} title={open.length ? head : 'No open work contradicts this decision'}>
+      <SectionMessage appearance={open.length || incomplete ? 'warning' : 'success'} title={open.length ? head : incomplete ? 'No conflicts found in checked work' : 'No open work contradicts this decision'}>
         <Text>
           Checked {report.scanned} open issue{report.scanned === 1 ? '' : 's'} in scope
-          {report.truncated ? ' (stopped at the limit; narrow the scope to see the rest)' : ''}
+          {report.truncated ? ' (search incomplete; more work may be affected)' : ''}
           {waived ? `. ${waived} more covered by an owner exception` : ''}
           {report.connectedCount ? `, including ${report.connectedCount} linked to the decision's page` : ''}. Status-move rules are checked when work moves, not here.
         </Text>

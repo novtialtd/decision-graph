@@ -68,6 +68,20 @@ describe('workflow validator', () => {
     expect(store.receipts[0]).toMatchObject({ actorAccountId: 'automation-account', actorType: 'automation', verdict: 'block' });
   });
 
+  it('keeps connected metadata in the audit record and omits it from transition errors', async () => {
+    await store.updateDecision(decision({ sourcePageId: '99', reach: 'connected', scope: { projectKeys: [], issueTypes: [], labels: [], components: [] }, agentPolicy: 'require_human', version: 2 }), 1);
+    await store.setSetting('graph.refreshedAt', NOW.toISOString());
+    await store.replaceEdgesFrom('issue:PAY-42', [{ from: 'issue:PAY-42', to: 'issue:SECRET-7', type: 'parent' }]);
+    await store.replaceEdgesFrom('issue:SECRET-7', [{ from: 'issue:SECRET-7', to: 'page:99', type: 'page_link', toLabel: 'Confidential acquisition targets' }]);
+    const response = await move('automation-account');
+    expect(response.result).toBe(false);
+    expect(response.errorMessage).toContain('Blocked by team decisions');
+    expect(response.errorMessage).not.toContain('SECRET-7');
+    expect(response.errorMessage).not.toContain('Confidential acquisition targets');
+    expect(store.receipts[0].paths?.join(' ')).toContain('SECRET-7');
+    expect(store.receipts[0].paths?.join(' ')).toContain('Confidential acquisition targets');
+  });
+
   it('remembers an owner transition so the owner cannot approve their own exception', async () => {
     await move(OWNER);
     const conflict = [...store.conflicts.values()][0];

@@ -9,6 +9,7 @@ import { auditAnchor } from '../adapters/audit-anchor';
 import { withSharedDecisions } from '../storage/shared-decisions';
 import type { Deps } from '../services/context';
 import { importOutbox, publishOpenConflicts } from '../services/agent-outbox';
+import { recoverPendingGrants } from '../services/reviews';
 
 let cached: Deps | null = null;
 
@@ -94,10 +95,18 @@ export const runsInJira = (...contexts: ({ installContext?: string } | undefined
  */
 export async function syncAgentChecks(...contexts: ({ installContext?: string } | undefined)[]): Promise<void> {
   if (!runsInJira(...contexts)) return;
+  const d = deps();
   try {
-    const n = await importOutbox(deps(), jiraAppProperties, jiraNotifier);
+    // Resume the exact approval already authorized before a crash or publication failure.
+    // Run independently of the outbox, so a blocked receipt cannot strand an approval.
+    await recoverPendingGrants(d);
+  } catch (e) {
+    console.error('Recovering pending approvals failed; will retry on the next sync', e);
+  }
+  try {
+    const n = await importOutbox(d, jiraAppProperties, jiraNotifier);
     if (n) console.log(`Imported ${n} agent outbox entr${n === 1 ? 'y' : 'ies'} (install ${installContextOf(...contexts)})`);
-    await publishOpenConflicts(deps(), jiraAppProperties);
+    await publishOpenConflicts(d, jiraAppProperties);
   } catch (e) {
     console.error('Importing agent checks failed; will retry on the next read', e);
   }

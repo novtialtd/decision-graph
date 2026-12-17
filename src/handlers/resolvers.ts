@@ -2,10 +2,10 @@ import Resolver from '@forge/resolver';
 import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { DecisionStatus } from '../domain/types';
-import { withVisiblePaths, fetchWorkItem, browsableIssues, browsableProjects, jiraNotifier, requiredFieldIds, isJiraAdmin, forgeDemoJira, forgeWorkSearch, forgeGraphSource, accountInfo } from '../adapters/jira';
+import { withVisibleCheckResult, withVisiblePaths, fetchWorkItem, browsableIssues, browsableProjects, jiraNotifier, requiredFieldIds, isJiraAdmin, forgeDemoJira, forgeWorkSearch, forgeGraphSource, accountInfo } from '../adapters/jira';
 import { refreshNeighbourhood, setPathOverride, reportsForOwner } from '../services/graph';
 import { enforceNow, confirmStillValid, reassignOwner } from '../services/decisions';
-import { decisionImpact, previewImpact } from '../services/impact';
+import { decisionImpact, previewImpact, type ImpactResult } from '../services/impact';
 import { ownerTeams, pageOwnerAccountIds } from '../adapters/teamwork-graph';
 import { runCheck } from '../services/checks';
 import { changeStatus, createDecision, getDecisionWithHistory, listDecisions, supersedeDecision, decisionsDueForReview } from '../services/decisions';
@@ -56,6 +56,20 @@ async function accessibleConflict(d: Deps, id: string): Promise<Conflict> {
   return conflict;
 }
 
+/** Searches authorize the returned work; its connected paths need their own public projection. */
+async function visibleImpact(report: ImpactResult): Promise<ImpactResult> {
+  const shown = await withVisiblePaths(report.affected.flatMap((item) => item.violations));
+  let offset = 0;
+  return {
+    ...report,
+    affected: report.affected.map((item) => {
+      const violations = shown.slice(offset, offset + item.violations.length);
+      offset += item.violations.length;
+      return { ...item, violations };
+    }),
+  };
+}
+
 /** The UI offers the same owner/independent-administrator actions that the service authorizes. */
 async function conflictActions(d: Deps, conflicts: Conflict[], me: string, policy: ApprovalPolicy) {
   const decisions = new Map((await d.store.listDecisions()).map((decision) => [decision.id, decision]));
@@ -64,12 +78,14 @@ async function conflictActions(d: Deps, conflicts: Conflict[], me: string, polic
     const raised = (id: string) => c.actorAccountId === id || (c.raisedBy ?? []).includes(id);
     const own = owner === me;
     const adminApproval = Boolean(owner && policy.independentApproval && policy.actorIsAdmin && raised(owner) && !raised(me));
+    const pending = c.pendingGrant;
+    const canResume = Boolean(pending && pending.exception.grantedByAccountId === me && (own || policy.actorIsAdmin) && (!policy.independentApproval || !pending.participants.includes(me)));
     return [c.id, {
-      uphold: own,
-      grantException: Boolean(c.issueKey && (own || adminApproval) && (!policy.independentApproval || !raised(me))),
-      withdraw: own || c.actorAccountId === me,
-      supersede: own,
-      needsIndependentApproval: Boolean(owner && policy.independentApproval && raised(owner)),
+      uphold: own && !pending,
+      grantException: Boolean(c.issueKey && (pending ? canResume : (own || adminApproval) && (!policy.independentApproval || !raised(me)))),
+      withdraw: !pending && (own || c.actorAccountId === me),
+      supersede: own && !pending,
+      needsIndependentApproval: Boolean(!pending && owner && policy.independentApproval && raised(owner)),
     }];
   }));
 }
@@ -109,11 +125,11 @@ resolver.define('issuePanel', async ({ context }: Req) =>
     const [settings, actorIsAdmin] = await Promise.all([getSettings(d), isJiraAdmin()]);
     const teams = settings.teamworkGraph ? Object.fromEntries(await Promise.all(owners.map(async (o) => [o, await ownerTeams(o)] as const))) : {};
     const shown = conflicts.filter((c) => c.status !== 'shadow');
-    const [violations, shownConflicts] = await Promise.all([withVisiblePaths(preview.result.violations), withVisiblePaths(shown)]);
+    const [result, shownConflicts] = await Promise.all([withVisibleCheckResult(preview.result), withVisiblePaths(shown)]);
     return {
       me,
       issueKey: key,
-      result: { ...preview.result, violations },
+      result,
       applicable,
       conflicts: shownConflicts,
       conflictActions: await conflictActions(d, conflicts, me, { independentApproval: settings.independentApproval, actorIsAdmin }),
@@ -153,7 +169,8 @@ resolver.define('requestException', async ({ payload, context }: Req) =>
     const me = actor(context);
     const d = deps();
     const conflict = await accessibleConflict(d, str(payload.conflictId, 'conflictId', { max: 64 }));
-    return requestAndNotify(d, conflict.id, payload.note, me, jiraNotifier);
+    const requested = await requestAndNotify(d, conflict.id, payload.note, me, jiraNotifier);
+    return (await withVisiblePaths([requested]))[0];
   }),
 );
 
@@ -165,12 +182,13 @@ resolver.define('resolveConflict', async ({ payload, context }: Req) =>
     const me = actor(context);
     const conflict = await accessibleConflict(d, str(payload.conflictId, 'conflictId', { max: 64 }));
     const [settings, actorIsAdmin] = await Promise.all([getSettings(d), resolution === 'grant_exception' ? isJiraAdmin() : Promise.resolve(false)]);
-    return resolveConflict(
+    const resolved = await resolveConflict(
       d,
       { conflictId: conflict.id, resolution, note: payload.note, expiresAt: payload.expiresAt },
       me,
       { independentApproval: settings.independentApproval, actorIsAdmin },
     );
+    return { ...resolved, conflict: (await withVisiblePaths([resolved.conflict]))[0] };
   }),
 );
 
@@ -211,7 +229,7 @@ resolver.define('trialHits', async ({ payload, context }: Req) =>
     actor(context);
     const id = str(payload.id, 'id', { max: 64 });
     const hits = await deps().store.listConflicts({ status: 'shadow', ownerDecisionIds: [id], limit: 50 });
-    return visibleWork(hits);
+    return withVisiblePaths(await visibleWork(hits));
   }),
 );
 
@@ -264,9 +282,13 @@ resolver.define('recentReceipts', async ({ context }: Req) =>
     rows.reverse();
     // Issue security still applies even when the caller can browse the project or administer Jira.
     const visible = new Set((await visibleWork(rows)).map((r) => r.id));
-    return rows.map((r) =>
-      visible.has(r.id) ? r : { id: r.id, sequence: r.sequence, verdict: r.verdict, actorType: r.actorType, actionType: r.actionType, projectKey: 'Hidden', createdAt: r.createdAt },
-    );
+    return rows.map((r) => {
+      if (!visible.has(r.id)) return { id: r.id, sequence: r.sequence, verdict: r.verdict, actorType: r.actorType, actionType: r.actionType, projectKey: 'Hidden', createdAt: r.createdAt };
+      // Paths are part of the signed receipt. Omit them from this public projection;
+      // verification always uses the complete stored receipt and its original hash.
+      const { paths: _paths, ...shown } = r;
+      return shown;
+    });
   }),
 );
 
@@ -307,7 +329,7 @@ resolver.define('seedDemo', async ({ payload, context }: Req) =>
 resolver.define('decisionImpact', async ({ payload, context }: Req) =>
   safely(async () => {
     actor(context);
-    return decisionImpact(deps(), forgeWorkSearch, str(payload.id, 'id', { max: 64 }));
+    return visibleImpact(await decisionImpact(deps(), forgeWorkSearch, str(payload.id, 'id', { max: 64 })));
   }),
 );
 
@@ -315,7 +337,7 @@ resolver.define('decisionImpact', async ({ payload, context }: Req) =>
 resolver.define('previewImpact', async ({ payload, context }: Req) =>
   safely(async () => {
     actor(context);
-    return previewImpact(deps(), forgeWorkSearch, payload.draft);
+    return visibleImpact(await previewImpact(deps(), forgeWorkSearch, payload.draft));
   }),
 );
 

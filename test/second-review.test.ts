@@ -65,7 +65,7 @@ describe('connected-issue paths', () => {
   it('hide issues the viewer cannot open, and keep the rest', () => {
     const path = ['PAY-1', 'parent PAY-2', 'blocks SECRET-7', 'page "Card data policy"'];
     expect(pathIssueKeys(path)).toEqual(['PAY-1', 'PAY-2', 'SECRET-7']);
-    expect(redactPath(path, new Set(['PAY-1', 'PAY-2']))).toEqual(['PAY-1', 'parent PAY-2', 'blocks an issue you cannot view', 'page "Card data policy"']);
+    expect(redactPath(path, new Set(['PAY-1', 'PAY-2']))).toEqual(['PAY-1', 'parent PAY-2', 'blocks an issue you cannot view', 'decision page']);
   });
 });
 
@@ -123,13 +123,15 @@ describe('SharedMap eviction', () => {
 describe('audit anchor', () => {
   it('keeps working from SQL when the old shared property is unavailable', async () => {
     const store = new MemoryStore();
-    await store.advanceAuditHead({ sequence: 4, hash: 'h4' });
     const shared = new FakeProperties();
+    let id = 0;
+    const initial = { store, anchor: auditAnchor(store, shared), now: () => NOW, newId: () => `persist-${++id}` };
+    for (let i = 0; i < 4; i++) await runCheck(initial, action());
     shared.down = true;
     const anchor = auditAnchor(store, shared);
-    expect(await anchor.read()).toEqual({ sequence: 4, hash: 'h4' });
-    await anchor.advance({ sequence: 5, hash: 'h5' });
-    expect(await store.readAuditHead()).toEqual({ sequence: 5, hash: 'h5' });
+    expect((await anchor.read())?.sequence).toBe(4);
+    await runCheck({ ...initial, anchor }, action());
+    expect((await store.readAuditHead())?.sequence).toBe(5);
   });
 
   it('still refuses to read before a first upgrade has imported the old head', async () => {

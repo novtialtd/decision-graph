@@ -59,6 +59,8 @@ const pause = (attempt: number) => new Promise((r) => setTimeout(r, 40 * attempt
 export interface SharedMapOptions<T> {
   prefix: string;
   buckets: number;
+  /** Number of neighbouring buckets to search; defaults to four. */
+  probes?: number;
   idOf(item: T): string;
   /** Deterministic: true when `a` should replace `b`. */
   newer(a: T, b: T): boolean;
@@ -86,7 +88,7 @@ export class SharedMap<T> {
 
   private probeKeys(id: string): string[] {
     const h = hash(id) % this.o.buckets;
-    return [...new Set(Array.from({ length: Math.min(PROBES, this.o.buckets) }, (_, i) => this.key(h + i)))];
+    return [...new Set(Array.from({ length: Math.min(this.o.probes ?? PROBES, this.o.buckets) }, (_, i) => this.key(h + i)))];
   }
 
   private async bucket(key: string): Promise<T[]> {
@@ -121,8 +123,8 @@ export class SharedMap<T> {
     for (let attempt = 1; ; attempt++) {
       let written: string | null = null;
       const buckets = new Map<string, Map<string, T>>();
-      for (const k of keys) {
-        const cur = this.merge([await this.bucket(k)]);
+      const snapshots = await mapLimit(keys, 8, async (key) => ({ key, records: this.merge([await this.bucket(key)]) }));
+      for (const { key: k, records: cur } of snapshots) {
         const existing = cur.get(id);
         if (existing && !this.o.newer(item, existing)) return; // already there, or superseded
         buckets.set(k, cur);

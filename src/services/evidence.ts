@@ -1,6 +1,6 @@
 import { DomainError } from '../domain/lifecycle';
 import type { Receipt } from '../domain/receipt';
-import type { Conflict } from '../storage/store';
+import type { Conflict, ConflictGrant } from '../storage/store';
 import { verifyAuditTrail } from './audit';
 import type { Deps } from './context';
 
@@ -24,6 +24,7 @@ export interface EvidenceRow {
 }
 
 export interface ApprovalRow {
+  approvalId: string;
   conflictId: string;
   issueKey: string;
   decision: string;
@@ -88,11 +89,12 @@ export async function evidenceReport(deps: Deps, input: { from?: unknown; to?: u
   }
 
   const resolved = new Map<string, Conflict>();
-  for (const status of ['excepted', 'upheld', 'withdrawn'] as const) {
+  const inPeriod = (at: string | undefined) => !!at && at >= start && at <= end;
+  for (const status of ['open', 'excepted', 'upheld', 'withdrawn'] as const) {
     for (let offset = 0; ; offset += PAGE) {
       const page = await deps.store.listConflicts({ status, limit: PAGE, offset });
       for (const c of page) {
-        if (c.resolvedAt && c.resolvedAt >= start && c.resolvedAt <= end && (!projectKey || c.projectKey === projectKey)) {
+        if ((!projectKey || c.projectKey === projectKey) && (inPeriod(c.resolvedAt) || c.completedGrants?.some((g) => inPeriod(g.exception.createdAt)))) {
           if (resolved.size >= MAX_ROWS) truncated = true;
           else resolved.set(c.id, c);
         }
@@ -103,7 +105,15 @@ export async function evidenceReport(deps: Deps, input: { from?: unknown; to?: u
 
   const chain = await verifyAuditTrail(deps);
   const rows = receipts.map((r) => toRow(r, decisions));
-  const approvals = [...resolved.values()].map((c) => toApproval(c, decisions)).sort((a, b) => a.resolvedAt.localeCompare(b.resolvedAt));
+  const allApprovals = [...resolved.values()].flatMap((c) => {
+    const grants = (c.completedGrants ?? []).filter((g) => inPeriod(g.exception.createdAt)).map((g) => toGrant(c, g, decisions));
+    // New grants carry their exact immutable payload. Keep legacy resolutions readable without
+    // duplicating a final excepted row that already has completed-grant records.
+    const legacyResolution = inPeriod(c.resolvedAt) && (c.status === 'upheld' || c.status === 'withdrawn' || (c.status === 'excepted' && !c.completedGrants?.length));
+    return [...grants, ...(legacyResolution ? [toApproval(c, decisions)] : [])];
+  }).sort((a, b) => a.resolvedAt.localeCompare(b.resolvedAt));
+  if (allApprovals.length > MAX_ROWS) truncated = true;
+  const approvals = allApprovals.slice(0, MAX_ROWS);
   return {
     from,
     to,
@@ -145,6 +155,7 @@ const OUTCOME: Record<string, string> = { excepted: 'exception granted', upheld:
 
 function toApproval(c: Conflict, titles: Map<string, string>): ApprovalRow {
   return {
+    approvalId: `${c.id}:${c.status}`,
     conflictId: c.id,
     issueKey: c.issueKey ?? '',
     decision: titles.get(c.decisionId) ?? c.decisionId,
@@ -156,6 +167,19 @@ function toApproval(c: Conflict, titles: Map<string, string>): ApprovalRow {
     resolvedAt: c.resolvedAt ?? '',
     note: c.resolutionNote ?? '',
     selfApproved: !!c.resolvedByAccountId && (c.actorAccountId === c.resolvedByAccountId || (c.raisedBy ?? []).includes(c.resolvedByAccountId)),
+  };
+}
+
+function toGrant(c: Conflict, grant: ConflictGrant, titles: Map<string, string>): ApprovalRow {
+  const e = grant.exception;
+  return {
+    ...toApproval(c, titles),
+    approvalId: e.id,
+    outcome: 'exception granted',
+    resolvedBy: e.grantedByAccountId,
+    resolvedAt: e.createdAt,
+    note: e.reason,
+    selfApproved: grant.participants.includes(e.grantedByAccountId),
   };
 }
 

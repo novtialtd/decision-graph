@@ -101,11 +101,15 @@ function ConflictCard({ c, d, actions, onChange }: { c: Conflict; d?: Decision; 
         {error ? <Text color="color.text.danger">{error}</Text> : null}
         {c.status === 'open' ? (
           <Stack space="space.100">
-            <TextArea
-              placeholder={canResolve ? 'Note to the team (required to grant an exception)' : 'Why is an exception needed?'}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
+            {c.pendingGrant ? (
+              <Text size="small">An exception approval is being recorded. Its approver can retry to finish.</Text>
+            ) : (
+              <TextArea
+                placeholder={canResolve ? 'Note to the team (required to grant an exception)' : 'Why is an exception needed?'}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            )}
             <ButtonGroup>
               {actions?.uphold ? (
                 <Button appearance="primary" isDisabled={busy} onClick={() => act('resolveConflict', { conflictId: c.id, resolution: 'uphold', note })}>
@@ -113,11 +117,11 @@ function ConflictCard({ c, d, actions, onChange }: { c: Conflict; d?: Decision; 
                 </Button>
               ) : null}
               {actions?.grantException ? (
-                <Button isDisabled={busy || !note.trim()} onClick={() => act('resolveConflict', { conflictId: c.id, resolution: 'grant_exception', note })}>
-                  Grant exception for this issue
+                <Button isDisabled={busy || (!c.pendingGrant && !note.trim())} onClick={() => act('resolveConflict', { conflictId: c.id, resolution: 'grant_exception', note: c.pendingGrant?.exception.reason ?? note })}>
+                  {c.pendingGrant ? 'Finish recording exception' : 'Grant exception for this issue'}
                 </Button>
               ) : null}
-              {!canResolve ? (
+              {!canResolve && !c.pendingGrant ? (
                 <Button appearance="primary" isDisabled={busy || !note.trim()} onClick={() => act('requestException', { conflictId: c.id, note })}>
                   Ask owner for an exception
                 </Button>

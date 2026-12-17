@@ -1,5 +1,5 @@
 import api, { route } from '@forge/api';
-import type { Decision, WorkItem } from '../domain/types';
+import type { CheckResult, Decision, WorkItem } from '../domain/types';
 import { adfDoc, adfToText } from './adf';
 import { confluencePageId, issueNode, pageNode, pathIssueKeys, redactPath, type Edge } from '../domain/graph';
 import type { GraphSource } from '../services/graph';
@@ -137,15 +137,27 @@ export async function browsableProjects(keys: string[]): Promise<Set<string>> {
   return out;
 }
 
-/** Issue reads as the caller respect both project permissions and issue security levels. */
-/** Hide, in each record's path, issues the current user cannot open. */
+/** Public projections hide restricted issues and unverified Confluence page metadata. */
 export async function withVisiblePaths<T extends { path?: string[] }>(records: T[]): Promise<T[]> {
   const keys = records.flatMap((r) => (r.path ? pathIssueKeys(r.path) : []));
-  if (!keys.length) return records;
-  const visible = await browsableIssues(keys);
+  const visible = keys.length ? await browsableIssues(keys) : new Set<string>();
   return records.map((r) => (r.path ? { ...r, path: redactPath(r.path, visible) } : r));
 }
 
+/** All verdict branches can carry paths, including waived conflicts and trial hits. */
+export async function withVisibleCheckResult(result: CheckResult): Promise<CheckResult> {
+  const count = result.violations.length;
+  const waivedEnd = count + result.waived.length;
+  const shown = await withVisiblePaths([...result.violations, ...result.waived, ...result.shadow]);
+  return {
+    ...result,
+    violations: shown.slice(0, count),
+    waived: shown.slice(count, waivedEnd),
+    shadow: shown.slice(waivedEnd),
+  };
+}
+
+/** Issue reads as the caller respect both project permissions and issue security levels. */
 export async function browsableIssues(keys: string[]): Promise<Set<string>> {
   const visible = new Set<string>();
   const unique = [...new Set(keys)];

@@ -237,11 +237,14 @@ async function isKnownConflict(shared: SharedProperties, id: string): Promise<bo
 
 /** Jira only: keep the published list of open conflicts current. Written only when it changed. */
 export async function publishOpenConflicts(deps: Deps, shared: SharedProperties, newlyTold: string[] = []): Promise<void> {
-  const ids = (await deps.store.listConflicts({ status: 'open', limit: 500 })).map((c) => c.id);
-  const told = newlyTold.length ? [...new Set([...newlyTold, ...(await readOpen(shared)).told])].slice(0, 200) : null;
-  const hash = createHash('sha256').update(ids.join()).digest('hex');
-  if (!told && (await deps.store.getSetting(OPEN_HASH_SETTING)) === hash) return;
-  await shared.put(OPEN_CONFLICTS_KEY, { ids, told: told ?? (await readOpen(shared)).told });
+  const conflicts = await deps.store.listConflicts({ status: 'open', limit: 500 });
+  const ids = conflicts.map((c) => c.id);
+  const aliases = conflicts.flatMap((c) => c.aliasIds ?? []);
+  const told = [...new Set([...newlyTold, ...aliases, ...(await readOpen(shared)).told])].slice(0, 200);
+  // A legacy duplicate can acquire an alias without changing the canonical open ID.
+  const hash = createHash('sha256').update(JSON.stringify({ ids, told })).digest('hex');
+  if ((await deps.store.getSetting(OPEN_HASH_SETTING)) === hash) return;
+  await shared.put(OPEN_CONFLICTS_KEY, { ids, told });
   await deps.store.setSetting(OPEN_HASH_SETTING, hash);
 }
 

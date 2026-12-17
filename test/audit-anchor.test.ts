@@ -14,6 +14,9 @@ describe('durable audit anchor', () => {
     const delayed = new Promise<void>((resolve) => { release = resolve; });
     const waiting = new Promise<void>((resolve) => { entered = resolve; });
     const saved: AuditAnchorStore = {
+      getSetting: (key) => store.getSetting(key),
+      setSetting: (key, value) => store.setSetting(key, value),
+      listReceipts: (opts) => store.listReceipts(opts),
       readAuditHead: () => store.readAuditHead(),
       async advanceAuditHead(head) {
         if (head.sequence === 1) {
@@ -58,17 +61,75 @@ describe('durable audit anchor', () => {
     expect(await verifyAuditTrail(deps)).toEqual({ checked: 1, brokenAt: 1 });
   });
 
-  it('serves the durable head while the legacy property is down, and retries the import later', async () => {
+  it('remembers a completed import across cold runtimes while legacy properties are down', async () => {
     const store = new MemoryStore();
     const shared = new FakeProperties();
-    await shared.put('dg-audit-head', { sequence: 2, hash: 'old' });
-    await store.advanceAuditHead({ sequence: 5, hash: 'new' });
+    let id = 0;
+    const bare = { store, now: () => NOW, newId: () => `offline-${++id}` };
+    for (let i = 0; i < 5; i++) await runCheck(bare, action());
+    await shared.put('dg-audit-head', { sequence: 2, hash: store.receipts[1].hash });
     const anchor = auditAnchor(store, shared);
+    expect((await anchor.read())?.sequence).toBe(2);
+    // Publish the newest valid receipt after importing the old checkpoint.
+    await anchor.advance({ sequence: 5, hash: store.receipts[4].hash });
+    const cold = auditAnchor(store, shared);
     shared.down = true;
-    expect(await anchor.read()).toEqual({ sequence: 5, hash: 'new' });
-    shared.down = false;
     const calls = shared.calls;
-    expect(await anchor.read()).toEqual({ sequence: 5, hash: 'new' });
-    expect(shared.calls).toBeGreaterThan(calls); // the import was retried, not skipped
+    await runCheck({ ...bare, anchor: cold }, action());
+    expect((await cold.read())?.sequence).toBe(6);
+    expect(shared.calls).toBe(calls);
+  });
+
+  it('does not replace legacy evidence when the first upgrade check runs during an outage', async () => {
+    const store = new MemoryStore();
+    const shared = new FakeProperties();
+    let id = 0;
+    const bare = { store, now: () => NOW, newId: () => `upgrade-${++id}` };
+    await runCheck(bare, action());
+    const original = store.receipts[0];
+    await shared.put('dg-audit-head', { sequence: 1, hash: original.hash });
+    store.receipts.length = 0;
+    shared.down = true;
+    const deps = { ...bare, anchor: auditAnchor(store, shared) };
+    await runCheck(deps, action());
+    expect(await store.readAuditHead()).toBeNull();
+    await expect(deps.anchor.read()).rejects.toThrow(/unavailable/);
+    shared.down = false;
+    expect(await deps.anchor.read()).toEqual({ sequence: 1, hash: original.hash });
+    expect((await verifyAuditTrail(deps)).brokenAt).toBe(1);
+    // Further work must not overwrite the evidence of the first mismatch.
+    await runCheck(deps, action());
+    expect((await verifyAuditTrail(deps)).brokenAt).toBe(1);
+  });
+
+  it('retains a legacy mismatch even if an earlier release already advanced the SQL head', async () => {
+    const store = new MemoryStore();
+    const shared = new FakeProperties();
+    let id = 0;
+    const bare = { store, now: () => NOW, newId: () => `prior-${++id}` };
+    await runCheck(bare, action());
+    const original = store.receipts[0];
+    await shared.put('dg-audit-head', { sequence: 1, hash: original.hash });
+    store.receipts.length = 0;
+    await runCheck(bare, action());
+    await runCheck(bare, action());
+    await store.advanceAuditHead({ sequence: 2, hash: store.receipts[1].hash });
+    const deps = { ...bare, anchor: auditAnchor(store, shared) };
+    expect((await verifyAuditTrail(deps)).brokenAt).toBe(1);
+    await runCheck(deps, action());
+    expect((await verifyAuditTrail({ ...deps, anchor: auditAnchor(store, shared) })).brokenAt).toBe(1);
+  });
+
+  it('refuses to re-anchor a rewritten SQL tail when another check is recorded', async () => {
+    const store = new MemoryStore();
+    let id = 0;
+    const deps = { store, now: () => NOW, newId: () => `tail-${++id}`, anchor: auditAnchor(store) };
+    await runCheck(deps, action());
+    const original = await deps.anchor.read();
+    store.receipts.length = 0;
+    await runCheck(deps, action());
+    await runCheck(deps, action());
+    expect(await deps.anchor.read()).toEqual(original);
+    expect((await verifyAuditTrail(deps)).brokenAt).toBe(1);
   });
 });

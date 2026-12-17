@@ -3,9 +3,11 @@ import { sql, migrationRunner } from '@forge/sql';
 import { DomainError } from '../domain/lifecycle';
 import type { Decision, DecisionException } from '../domain/types';
 import type { Receipt } from '../domain/receipt';
-import type { Edge, PathOverride } from '../domain/graph';
+import type { Edge, EdgeBatch, PathOverride } from '../domain/graph';
 import type { Conflict, DecisionFilter, Store } from './store';
 import type { AuditHead } from '../services/context';
+import { reconcileOpenConflicts } from '../services/conflict-groups';
+import { canonicalJson } from '../domain/receipt';
 
 /**
  * Forge SQL store. Each table keeps the full record as JSON in `body`, plus the
@@ -120,7 +122,9 @@ export const openKeyOf = (c: Pick<Conflict, 'status' | 'decisionId' | 'issueKey'
 export async function runMigrations(): Promise<string[]> {
   let runner = migrationRunner;
   for (const [name, ddl] of MIGRATIONS) runner = runner.enqueue(name, ddl);
-  return runner.run();
+  const applied = await runner.run();
+  await new SqlStore().repairLegacyConflicts();
+  return applied;
 }
 
 type BodyRow = { body: string };
@@ -222,10 +226,17 @@ export class SqlStore implements Store {
   }
 
   async insertException(e: DecisionException): Promise<void> {
-    await sql
+    try {
+      await sql
       .prepare('INSERT INTO decision_exceptions (id, decision_id, issue_key, created_at, body) VALUES (?, ?, ?, ?, ?)')
       .bindParams(e.id, e.decisionId, e.issueKey, e.createdAt, JSON.stringify(e))
       .execute();
+    } catch (err) {
+      if (!isDuplicateError(err)) throw err;
+      const found = await sql.prepare<BodyRow>('SELECT body FROM decision_exceptions WHERE id = ?').bindParams(e.id).execute();
+      if (found.rows[0] && canonicalJson(JSON.parse(found.rows[0].body)) === canonicalJson(e)) return;
+      throw new DomainError('This exception id already belongs to another grant.', 'CONFLICT');
+    }
   }
 
   async latestReceipt(): Promise<Receipt | null> {
@@ -300,11 +311,31 @@ export class SqlStore implements Store {
     return parse<Conflict>(res.rows)[0] ?? null;
   }
 
+  async getConflictReservation(decisionId: string, issueKey: string): Promise<Conflict | null> {
+    const res = await sql.prepare<BodyRow>('SELECT body FROM conflicts WHERE open_key = ?').bindParams(`${decisionId}|${issueKey}`).execute();
+    return parse<Conflict>(res.rows)[0] ?? null;
+  }
+
+  /** Idempotent upgrade repair; services also repair their own group before checks or approvals. */
+  async repairLegacyConflicts(): Promise<void> {
+    for (;;) {
+      const page = await sql.executeRaw<BodyRow>("SELECT body FROM conflicts WHERE status = 'open' AND issue_key IS NOT NULL AND open_key IS NULL LIMIT 100");
+      if (!page.rows.length) return;
+      for (const c of parse<Conflict>(page.rows)) await reconcileOpenConflicts(this, c.decisionId, c.issueKey!);
+    }
+  }
+
   async updateConflict(c: Conflict, expectedStatus: Conflict['status'], expectedVersion: number): Promise<void> {
-    const res = await sql
+    let res;
+    try {
+      res = await sql
       .prepare<import('@forge/sql').UpdateQueryResponse>('UPDATE conflicts SET status = ?, body = ?, version = ?, open_key = ? WHERE id = ? AND status = ? AND version = ?')
       .bindParams(c.status, JSON.stringify({ ...c, version: expectedVersion + 1 }), expectedVersion + 1, openKeyOf(c), c.id, expectedStatus, expectedVersion)
       .execute();
+    } catch (e) {
+      if (isDuplicateError(e)) throw new DomainError('Another open conflict holds this issue reservation.', 'CONFLICT');
+      throw e;
+    }
     if (res.rows.affectedRows > 0) return;
     const cur = await this.getConflict(c.id);
     if (!cur) throw new DomainError('Conflict not found.', 'NOT_FOUND');
@@ -360,20 +391,25 @@ export class SqlStore implements Store {
   }
 
   async listEdgesTo(nodes: string[]): Promise<Edge[]> {
-    if (nodes.length === 0) return [];
+    return (await this.listEdgesToResult(nodes)).edges;
+  }
+
+  async listEdgesToResult(nodes: string[]): Promise<EdgeBatch> {
+    if (nodes.length === 0) return { edges: [], truncated: false };
     const res = await sql
       .prepare<{ from_node: string; to_node: string; edge_type: Edge['type']; link_type: string | null; to_label: string | null }>(
-        `SELECT from_node, to_node, edge_type, link_type, to_label FROM graph_edges WHERE to_node IN (${placeholders(nodes.length)}) LIMIT 2000`,
+        `SELECT from_node, to_node, edge_type, link_type, to_label FROM graph_edges WHERE to_node IN (${placeholders(nodes.length)}) LIMIT 2001`,
       )
       .bindParams(...nodes)
       .execute();
-    return res.rows.map((r) => ({
+    const edges = res.rows.slice(0, 2000).map((r) => ({
       from: r.from_node,
       to: r.to_node,
       type: r.edge_type,
       ...(r.link_type ? { linkType: r.link_type } : {}),
       ...(r.to_label ? { toLabel: r.to_label } : {}),
     }));
+    return { edges, truncated: res.rows.length > 2000 };
   }
 
   async listOverrides(f: { issueKey?: string; decisionId?: string }): Promise<PathOverride[]> {

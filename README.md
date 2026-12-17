@@ -43,7 +43,7 @@ Guards against false alarms and inconsistency:
 
 - **Two gates.** A connection only makes a decision relevant; one of its rules must still fire.
 - **Inferred matches warn.** A decision reaching work through links only warns, until the owner confirms that link (then it may block). The owner can also exclude it for that issue. Anyone can report a link as not relevant; that is feedback for the owner and changes nothing on its own.
-- **Every match explains itself**, e.g. *applies via PAY-7 → parent PAY-12 → page "Payments Architecture"*. Paths are stored on receipts with the graph's refresh time.
+- **Every match explains itself**, e.g. *applies via PAY-7 → parent PAY-12 → decision page*. Public paths hide issues the viewer cannot open and omit page titles. Full paths are stored internally on receipts with the graph's refresh time.
 - **Stale data never escalates.** If the last full refresh is older than 48 hours, linked matching switches off and only scopes apply.
 - **Trial runs.** New decisions can start with a 7-day trial: conflicts are recorded as *would have flagged*, with no blocking or notifications. The owner reviews them and can enforce early.
 - **Negation-aware text rules.** "We must not store card numbers" doesn't trigger a *store card* rule; owners can list allowed phrases.
@@ -65,6 +65,8 @@ Activity → Audit evidence (Jira administrators): every check, verdict and appr
 Independent approval (Setup, on by default): nobody approves an exception for a conflict they raised. If the decision owner raised it, or tried the same work later, a Jira administrator approves instead.
 
 An exception covers what the owner saw: one issue, and the terms, labels or moves in the conflict. New conflicting content in that issue needs a new exception.
+
+An approval stays pending while its exception is being published to shared storage. The same approver can retry, and Jira's scheduled sync resumes interrupted approvals using the original approval ID and evidence. A storage limit is reported as a pending approval, rather than a successful grant. Older local-only exceptions are retained for recovery but take effect again only after their shared publication is confirmed.
 
 A decision that can block work in every project is enforced only once a Jira administrator accepts it.
 
@@ -93,7 +95,7 @@ Design choices:
 - **Runs on Atlassian.** No egress and no external servers. Receipts, conflicts and links are in Forge SQL. Decisions, exceptions, link confirmations and settings are in Jira app properties, readable only by the app, so the Jira and Confluence installations share them; each keeps a copy in its own SQL.
 - **Identity from the Forge context only.** Ownership checks can't be spoofed from the UI.
 - **Agents can draft decisions but never accept them.** A human owner always confirms.
-- **Concurrency.** Decision and conflict updates use optimistic versioning. Conflicting attempts merge and retry, retaining everyone who tried the work. Receipt sequence collisions retry with random waits; queued receipts are deduplicated by ID. The audit head advances atomically in a separate SQL table, preserving the former shared-property anchor on upgrade. Shared records are merged, so one overwritten by a simultaneous write is put back by the installation that wrote it. Supersession rolls back if the old decision changed underneath.
+- **Concurrency.** Decision and conflict updates use optimistic versioning. Conflicting attempts merge and retry, retaining everyone who tried the work. A conflict keeps its unique reservation while an approval is pending; upgrades merge duplicate legacy conflicts and preserve their old IDs. Receipt sequence collisions retry with random waits; queued receipts are deduplicated by ID. The audit head advances atomically in a separate SQL table. Upgrade completion and the former shared-property checkpoint are recorded durably, so an outage or later check cannot replace missing legacy evidence. Shared records are merged, so one overwritten by a simultaneous write is put back by the installation that wrote it. Supersession rolls back if the old decision changed underneath.
 - **Self-healing schema.** Migrations run on install, hourly, and on first use if a table or column is missing.
 - **A verdict never depends on recording it.** If a receipt can't be written, the check is queued and recorded later; a block stays a block.
 - **Failure mode.** If the check itself can't run, transitions are allowed by default (`FAIL_MODE=open`). Set `forge variables set FAIL_MODE closed` to block instead.
@@ -104,7 +106,7 @@ Prerequisites: Node 22+, Forge CLI (`npm i -g @forge/cli`), an Atlassian develop
 
 ```bash
 npm install
-npm run check            # typecheck + 196 unit tests
+npm run check            # typecheck + regression tests
 npm run lint:manifest    # offline manifest schema check
 
 forge login

@@ -62,7 +62,8 @@ describe('impact services', () => {
     await store.insertDecision(decision());
     const r = await decisionImpact(deps, search, 'd-card');
     expect(r.affected).toHaveLength(2);
-    expect(r.jql).toContain('project in ("PAY")');
+    expect(search.calls.at(-1)).toContain('project in ("PAY")');
+    expect(r).not.toHaveProperty('jql');
     await expect(decisionImpact(deps, search, 'nope')).rejects.toThrow(/not found/);
   });
   it('previews a draft without storing it, and validates the draft', async () => {
