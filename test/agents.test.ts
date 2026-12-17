@@ -47,10 +47,15 @@ describe('agent policy', () => {
 });
 
 describe('classifyActor', () => {
-  it('maps app accounts to agents or automation, everyone else to people', () => {
-    expect(classifyActor(null)).toEqual({ actorType: 'human' });
+  it('maps verified app accounts to agents or automation and verified user accounts to people', () => {
     expect(classifyActor({ accountId: 'a', accountType: 'atlassian', displayName: 'Sam', active: true })).toEqual({ actorType: 'human' });
+    expect(classifyActor({ accountId: 'd', accountType: 'customer', displayName: 'Customer', active: true })).toEqual({ actorType: 'human' });
     expect(classifyActor({ accountId: 'b', accountType: 'app', displayName: 'Automation for Jira', active: true })).toEqual({ actorType: 'automation', actorName: 'Automation for Jira' });
     expect(classifyActor({ accountId: 'c', accountType: 'app', displayName: 'Checkout assistant', active: true })).toEqual({ actorType: 'rovo_agent', actorName: 'Checkout assistant' });
+  });
+
+  it('refuses to classify missing or unrecognized account information as human', () => {
+    expect(() => classifyActor(null)).toThrow(/identify who acted/);
+    expect(() => classifyActor({ accountId: 'a', accountType: 'unknown', displayName: 'Unknown', active: true })).toThrow(/identify who acted/);
   });
 });

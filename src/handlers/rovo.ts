@@ -6,7 +6,7 @@ import { fetchWorkItem, forgeGraphSource, jiraNotifier, requiredFieldIds, withVi
 import { refreshNeighbourhood } from '../services/graph';
 import { checkForAgent, requestExceptionForAgent } from '../services/agent-outbox';
 import { jiraAppProperties } from '../adapters/app-properties';
-import { createDecision, getDecisionWithHistory } from '../services/decisions';
+import { proposeDecision, getDecisionWithHistory } from '../services/decisions';
 import { scopeMatches } from '../domain/scope';
 import { deps, runsInJira, safely } from './runtime';
 
@@ -181,9 +181,8 @@ export async function draftDecision(payload: Payload, ctx?: RequestContext): Pro
       constraints,
       sourceUrl: payload.sourceUrl,
     };
-    // Force proposal status even when the agent's user is the owner: a human confirms in the UI.
-    const d = await createDecision(deps(), draft, `${actor}:agent`);
+    const d = await proposeDecision(deps(), draft);
     return d;
   });
-  return render(r, (d) => `Drafted decision ${d.id} "${d.title}" as PROPOSED. The owner must review and accept it in DecisionGraph before it is enforced.`);
+  return render(r, (d) => `Drafted decision ${d.id} "${d.title}" as ${d.status.toUpperCase()}. The owner must review and accept it in DecisionGraph before it is enforced.`);
 }

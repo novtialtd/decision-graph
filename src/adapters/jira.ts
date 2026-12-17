@@ -345,7 +345,8 @@ export const forgeGraphSource: GraphSource = {
     if (!res.ok) throw new JiraError(`Could not read links of ${keyOrId} (HTTP ${res.status}).`, res.status);
     const issue = (await res.json()) as RawLinks;
     const rl = await api.asApp().requestJira(route`/rest/api/3/issue/${issue.key}/remotelink`, { headers: { Accept: 'application/json' } });
-    const remote = rl.ok ? ((await rl.json()) as RawRemoteLink[]) : [];
+    if (!rl.ok) throw new JiraError(`Could not read page links of ${issue.key} (HTTP ${rl.status}).`, rl.status);
+    const remote = (await rl.json()) as RawRemoteLink[];
     return { key: issue.key, edges: edgesFromJira(issue, remote) };
   },
   async recentlyUpdated(days, cap) {
@@ -364,24 +365,26 @@ export interface AccountInfo {
   active: boolean;
 }
 
-const accountCache = new Map<string, AccountInfo | null>();
+const accountCache = new Map<string, AccountInfo>();
 
-/** Account type, name and active flag for an account id (cached per function runtime). */
+/** Cache successful lookups only; an outage must not survive API recovery in a warm runtime. */
 export async function accountInfo(accountId: string | undefined): Promise<AccountInfo | null> {
   if (!accountId) return null;
   if (accountCache.has(accountId)) return accountCache.get(accountId) ?? null;
-  let info: AccountInfo | null = null;
   try {
     const res = await api.asApp().requestJira(route`/rest/api/3/user?accountId=${accountId}`, { headers: { Accept: 'application/json' } });
-    if (res.ok) {
-      const b = (await res.json()) as { accountId: string; accountType?: string; displayName?: string; active?: boolean };
-      info = { accountId: b.accountId, accountType: b.accountType ?? 'atlassian', displayName: b.displayName ?? '', active: b.active !== false };
+    if (!res.ok) throw new JiraError(`Could not read account information (HTTP ${res.status}).`, res.status);
+    const b = (await res.json()) as { accountId?: string; accountType?: string; displayName?: string; active?: boolean } | null;
+    if (!b || b.accountId !== accountId || typeof b.accountType !== 'string' || !['app', 'atlassian', 'customer'].includes(b.accountType)) {
+      throw new JiraError('Jira did not return the requested account identity and type.', 502);
     }
+    const info = { accountId: b.accountId, accountType: b.accountType, displayName: typeof b.displayName === 'string' ? b.displayName : '', active: b.active !== false };
+    accountCache.set(accountId, info);
+    return info;
   } catch (e) {
     console.warn(`accountInfo failed: ${(e as Error).message}`);
+    return null;
   }
-  accountCache.set(accountId, info);
-  return info;
 }
 
 /**
@@ -390,7 +393,11 @@ export async function accountInfo(accountId: string | undefined): Promise<Accoun
  * told apart from that person here; the check-plan action covers agents that ask first.
  */
 export function classifyActor(info: AccountInfo | null): { actorType: 'human' | 'rovo_agent' | 'automation'; actorName?: string } {
-  if (!info || info.accountType !== 'app') return { actorType: 'human' };
+  // Unknown identity is a failed check, so the validator's configured failure policy applies.
+  if (!info || !['app', 'atlassian', 'customer'].includes(info.accountType)) {
+    throw new JiraError('Could not identify who acted. Try again or contact your admin.', 502);
+  }
+  if (info.accountType !== 'app') return { actorType: 'human' };
   if (/automation/i.test(info.displayName)) return { actorType: 'automation', actorName: info.displayName };
   return { actorType: 'rovo_agent', actorName: info.displayName || 'App or agent account' };
 }

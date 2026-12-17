@@ -82,12 +82,25 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
   const exceptions = new SharedMap<DecisionException>(shared, { prefix: 'dg-x-', buckets: 10, probes: 10, idOf: (e) => e.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest', keep: inForce });
   // Reports use different properties: a stale report writer cannot overwrite a bucket that
   // contains an owner's confirmation or exclusion, even before installations next merge.
-  const ownerOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-oo-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
+  // An owner's confirmation or exclusion changes verdicts, so it is never evicted: a full store
+  // refuses new ones instead, and every installation keeps judging work the same way.
+  const ownerOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-oo-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest', keep: () => true });
   const reportedOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-or-', buckets: 3, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
   const legacyOverrides = new SharedMap<PathOverride>(shared, { prefix: 'dg-o-', buckets: 6, idOf: overrideId, newer: newerOverride, whenFull: 'drop_oldest' });
   const trials = new SharedMap<Conflict>(shared, { prefix: 'dg-t-', buckets: 6, idOf: (c) => c.id, newer: (a, b) => a.createdAt > b.createdAt, whenFull: 'drop_oldest' });
 
   const putSharedOverride = (o: PathOverride) => (o.state === 'reported' ? reportedOverrides : ownerOverrides).put(o);
+  /** During sync, a full store must not stop decisions and exceptions from syncing. */
+  const trySharedOverride = async (o: PathOverride): Promise<boolean> => {
+    try {
+      await putSharedOverride(o);
+      return true;
+    } catch (e) {
+      if (!(e instanceof DomainError && e.code === 'INVALID')) throw e;
+      console.warn(`A link decision could not be shared: ${e.message}`);
+      return false;
+    }
+  };
   const readSharedOverrides = async (keys: string[]): Promise<Map<string, PathOverride>> => {
     const merged = new Map<string, PathOverride>();
     for (const records of await Promise.all([ownerOverrides.readAll(keys), reportedOverrides.readAll(keys)])) {
@@ -225,13 +238,18 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
     // The previous layout mixed reports and owner judgements. Move its records before
     // removing those properties. Owner judgements retain their previous six-bucket capacity.
     const legacyOv = await legacyOverrides.readAll(keys);
+    let movedAll = true;
     for (const [id, o] of legacyOv) {
-      await putSharedOverride(o);
+      if (!(await trySharedOverride(o))) {
+        movedAll = false;
+        continue;
+      }
       const cur = sharedOv.get(id);
       if (!cur || newerOverride(o, cur)) sharedOv.set(id, o);
       pushed += 1;
     }
-    await mapLimit(keys.filter((k) => k.startsWith('dg-o-')), 8, (k) => shared.remove(k));
+    // Remove the old layout only once every record in it has a new home.
+    if (movedAll) await mapLimit(keys.filter((k) => k.startsWith('dg-o-')), 8, (k) => shared.remove(k));
     const localOv = new Map((await local.listOverrides({})).map((o) => [overrideId(o), o]));
     for (const [id, o] of sharedOv) {
       const mine = localOv.get(id);
@@ -240,8 +258,7 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
     for (const [id, o] of localOv) {
       const s = sharedOv.get(id);
       if (s && !newerOverride(o, s)) continue;
-      await putSharedOverride(o);
-      pushed += 1;
+      if (await trySharedOverride(o)) pushed += 1;
     }
 
     if (pushed) await bumpRevision();
@@ -317,6 +334,14 @@ export function withSharedDecisions<S extends Store & DecisionCache>(local: S, s
       return local.listOverrides(f);
     },
     async putOverride(o) {
+      if (o.state !== 'reported') {
+        // Share an owner's judgement first: if it cannot be shared, the owner sees why, and no
+        // installation applies a link decision that the others do not know about.
+        await ownerOverrides.put(o);
+        await bumpRevision();
+        await local.putOverride(o);
+        return;
+      }
       await local.putOverride(o);
       const saved = (await local.listOverrides({ decisionId: o.decisionId, issueKey: o.issueKey }))[0];
       if (saved) await publish('a link decision', () => putSharedOverride(saved));

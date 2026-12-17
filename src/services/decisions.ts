@@ -18,6 +18,14 @@ async function load(deps: Deps, id: string): Promise<Decision> {
   return d;
 }
 
+/** Drafting tools always create proposals; choosing an owner cannot accept the decision. */
+export async function proposeDecision(deps: Deps, raw: unknown): Promise<Decision> {
+  const draft = parseDecisionDraft(raw, deps.newId);
+  const d = fromDraft(draft, deps, 'proposed');
+  await deps.store.insertDecision(d);
+  return d;
+}
+
 /**
  * Anyone can propose a decision. If the proposer is also the named owner,
  * it is accepted immediately; otherwise the owner must accept it. A decision that can block work
