@@ -2,7 +2,7 @@ import { summarise } from '../domain/engine';
 import { DomainError } from '../domain/lifecycle';
 import { str } from '../domain/validate';
 import type { ActorType, ProposedAction, WorkItem } from '../domain/types';
-import { fetchWorkItem, forgeGraphSource, jiraNotifier, requiredFieldIds, withVisibleCheckResult } from '../adapters/jira';
+import { accountInfo, fetchWorkItem, forgeGraphSource, jiraNotifier, requiredFieldIds, withVisibleCheckResult } from '../adapters/jira';
 import { refreshNeighbourhood } from '../services/graph';
 import { checkForAgent, requestExceptionForAgent } from '../services/agent-outbox';
 import { jiraAppProperties } from '../adapters/app-properties';
@@ -86,14 +86,15 @@ function checkPlan(actorType: ActorType) {
       const checked = await checkForAgent(d, jiraAppProperties, action, { accepted: decisions, linksFresh, inJira });
       // The answer goes back to the user: never name connected issues they cannot open.
       const result = await withVisibleCheckResult(checked.result);
-      return { ...checked, result, issueKey };
+      const owners = await ownerLabels(result.violations.map((v) => v.ownerAccountId));
+      return { ...checked, result, issueKey, owners };
     });
     return render(r, (o) => {
       const res = o.result;
       const lines = [summarise(res)];
       for (const v of res.violations) {
         const via = v.via === 'connected' && v.path ? ` applies via ${v.path.join(' → ')}${v.capped ? ' (unconfirmed link, warning only)' : ''}` : '';
-        lines.push(`Decision ${v.decisionId} "${v.decisionTitle}" (owner account ${v.ownerAccountId})${via}${v.sourceUrl ? ` - ${v.sourceUrl}` : ''}`);
+        lines.push(`Decision ${v.decisionId} "${v.decisionTitle}" (${o.owners.get(v.ownerAccountId) ?? `owner account ${v.ownerAccountId}`})${via}${v.sourceUrl ? ` - ${v.sourceUrl}` : ''}`);
       }
       for (const c of o.conflicts) lines.push(`Conflict ${c.id} is open for the owner to review. To ask for an exception, call request-exception with this id.`);
       if (o.conflicts.length && !o.issueKey) {
@@ -104,6 +105,19 @@ function checkPlan(actorType: ActorType) {
       return lines.join('\n');
     });
   };
+}
+
+/**
+ * Owner label for agent answers. The agent must not resolve account ids itself: given only an id,
+ * it has named the person asking as the owner. Use Jira's display name; fall back to the id alone.
+ */
+export async function ownerLabels(ids: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  await Promise.all([...new Set(ids)].map(async (id) => {
+    const info = await accountInfo(id);
+    out.set(id, info?.displayName ? `owner ${info.displayName} (account ${id})` : `owner account ${id}; name unavailable, do not guess it`);
+  }));
+  return out;
 }
 
 export const checkPlanRovo = checkPlan('rovo_agent');
@@ -124,13 +138,16 @@ export async function listApplicableDecisions(payload: Payload): Promise<string>
 }
 
 export async function explainDecision(payload: Payload): Promise<string> {
-  const r = await safely(async () => getDecisionWithHistory(deps(), str(payload.decisionId, 'decisionId', { max: 64 })));
-  return render(r, ({ decision: d, history }) =>
+  const r = await safely(async () => {
+    const found = await getDecisionWithHistory(deps(), str(payload.decisionId, 'decisionId', { max: 64 }));
+    return { ...found, owner: (await ownerLabels([found.decision.ownerAccountId])).get(found.decision.ownerAccountId) };
+  });
+  return render(r, ({ decision: d, history, owner }) =>
     [
       `${d.title} (${d.status}, ${d.enforcement})`,
       `Decided: ${d.statement}`,
       d.rationale ? `Why: ${d.rationale}` : '',
-      `Owner account: ${d.ownerAccountId}`,
+      `Decision ${owner ?? `owner account ${d.ownerAccountId}`}`,
       d.sourceUrl ? `Source: ${d.sourceUrl}` : '',
       history.length ? `Replaces: ${history.map((h) => `${h.title} (${h.id})`).join(' <- ')}` : '',
     ]
