@@ -86,6 +86,12 @@ export async function statusName(statusId: string): Promise<string> {
   return name;
 }
 
+/**
+ * Marks the comment as an internal note in Jira Service Management, so customers never see it on the
+ * portal or by email. Other Jira projects ignore this property.
+ */
+const INTERNAL_NOTE = [{ key: 'sd.public.comment', value: { internal: true } }];
+
 /** Comment on the issue, mentioning the decision owner so they are notified by Jira. */
 export async function notifyOwnerOnIssue(issueKey: string, ownerAccountId: string, decisionTitle: string, message: string): Promise<void> {
   const body = adfDoc([
@@ -95,7 +101,7 @@ export async function notifyOwnerOnIssue(issueKey: string, ownerAccountId: strin
   const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ body }),
+    body: JSON.stringify({ body, properties: INTERNAL_NOTE }),
   });
   if (!res.ok) console.warn(`notifyOwnerOnIssue: HTTP ${res.status} for ${issueKey}`);
 }
@@ -109,7 +115,7 @@ export async function notifyRequestOnIssue(issueKey: string, ownerAccountId: str
   const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ body }),
+    body: JSON.stringify({ body, properties: INTERNAL_NOTE }),
   });
   if (!res.ok) console.warn(`notifyRequestOnIssue: HTTP ${res.status} for ${issueKey}`);
 }
